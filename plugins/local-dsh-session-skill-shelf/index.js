@@ -1,9 +1,10 @@
 /**
  * Host half of the merged skill hub.
  *
- * It owns three related things:
+ * It owns the related pieces of the merged skill hub:
  *  - the durable, reversible enable gate for the global skill catalog;
- *  - a global catalog RPC used by the left-sidebar "Available skills" page;
+ *  - a global catalog RPC used by the left-sidebar "Available skills" page,
+ *    including persistent enable and pin settings;
  *  - a session-aware catalog RPC used by the in-conversation skill shelf.
  *
  * DSH 0.3.0-rc.4 has no per-skill enable API. The enable gate therefore wraps
@@ -338,8 +339,12 @@ export function apply(ctx) {
   const rawSkills = ctx.skills[RAW_SKILLS] ?? ctx.skills
   const warn = message => ctx.logger?.warn?.(message)
   const gate = acquireGate(rawSkills, warn)
-  let pinnedNames = loadPinnedState(warn)
-  let pinWriteChain = Promise.resolve()
+  if (gate.pinState === undefined) {
+    // Share pins alongside the gate so mounted/reloaded copies serialize their
+    // writes and see the same order without another singleton store.
+    gate.pinState = { names: loadPinnedState(warn), writeChain: Promise.resolve() }
+  }
+  const pinState = gate.pinState
 
   let gateReleased = false
   ctx.effect(() => () => {
@@ -400,7 +405,7 @@ export function apply(ctx) {
     return {
       complete: snapshot.complete === true,
       skills: publicGlobalSkills(snapshot.skills, gate.disabled),
-      pins: [...pinnedNames],
+      pins: [...pinState.names],
     }
   }
 
@@ -471,26 +476,26 @@ export function apply(ctx) {
       if (signal.aborted || disposed) {
         return failure('available-skills/aborted', 'The skill change was cancelled.')
       }
-      const currentlyPinned = pinnedNames.includes(name)
+      const currentlyPinned = pinState.names.includes(name)
       if (currentlyPinned === pinned) {
-        return { ok: true, value: { name, pinned, pins: [...pinnedNames] } }
+        return { ok: true, value: { name, pinned, pins: [...pinState.names] } }
       }
       const next = pinned
-        ? [name, ...pinnedNames.filter(item => item !== name)]
-        : pinnedNames.filter(item => item !== name)
+        ? [name, ...pinState.names.filter(item => item !== name)]
+        : pinState.names.filter(item => item !== name)
       try {
         await writePinnedState(next)
       } catch (error) {
         warn(`skill-hub: saved pin state could not be written: ${errorMessage(error)}`)
         return failure('available-skills/persist-failed', 'The pin setting could not be saved.')
       }
-      pinnedNames = next
+      pinState.names = next
       invalidateCatalog()
-      return { ok: true, value: { name, pinned, pins: [...pinnedNames] } }
+      return { ok: true, value: { name, pinned, pins: [...pinState.names] } }
     }
 
-    const queued = pinWriteChain.then(operation, operation)
-    pinWriteChain = queued.then(() => undefined, () => undefined)
+    const queued = pinState.writeChain.then(operation, operation)
+    pinState.writeChain = queued.then(() => undefined, () => undefined)
     return queued
   }
 
@@ -523,7 +528,7 @@ export function apply(ctx) {
         value: {
           revision: startedAt,
           skills: publicSessionSkills(value?.skills),
-          pins: [...pinnedNames],
+          pins: [...pinState.names],
         },
       }
     } catch (error) {

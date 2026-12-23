@@ -18,6 +18,7 @@ const ReactStub = {
   useCallback: fn => fn,
   useEffect() {},
   useId: () => ':test:',
+  useMemo: fn => fn(),
   useRef: value => ({ current: value }),
   useState: value => [typeof value === 'function' ? value() : value, () => {}],
 }
@@ -117,23 +118,33 @@ assert.equal(globalSidebar.label(), 'panel.label')
 const globalInjected = globalMain.inject()
 assert.equal(typeof globalInjected.readCatalog, 'function')
 assert.equal(typeof globalInjected.setEnabled, 'function')
+assert.equal(typeof globalInjected.setPin, 'function')
 await globalInjected.readCatalog({ since: 2 }, 'read-signal')
 await globalInjected.setEnabled({ name: 'alpha', enabled: false }, 'set-signal')
-assert.deepEqual(rpcCalls.slice(0, 2).map(call => [call[0], call[1], call[3]]), [
+await globalInjected.setPin({ name: 'alpha', pinned: true }, 'pin-signal')
+assert.deepEqual(rpcCalls.slice(0, 3).map(call => [call[0], call[1], call[3]]), [
   ['/dsh-skill-hub-global', 'read', 'read-signal'],
   ['/dsh-skill-hub-global', 'set', 'set-signal'],
+  ['/dsh-skill-hub-global', 'pin', 'pin-signal'],
 ])
 assert.deepEqual(JSON.parse(JSON.stringify(rpcCalls[0][2])), { since: 2 })
 assert.deepEqual(JSON.parse(JSON.stringify(rpcCalls[1][2])), { name: 'alpha', enabled: false })
+assert.deepEqual(JSON.parse(JSON.stringify(rpcCalls[2][2])), { name: 'alpha', pinned: true })
 
 const sessionBody = byName('sidebar.right.pane.tab').options
 assert.equal(sessionBody.key, PACKAGE)
 const sessionInjected = sessionBody.inject('session-123')
+assert.equal(typeof sessionInjected.setPin, 'function')
 await sessionInjected.readCatalog({ since: 4 }, 'session-signal')
 assert.deepEqual(JSON.parse(JSON.stringify(rpcCalls.at(-1).slice(0, 3))), [
   '/dsh-session-skill-shelf', 'list', { sessionId: 'session-123', since: 4 },
 ])
 assert.equal(rpcCalls.at(-1)[3], 'session-signal')
+await sessionInjected.setPin({ name: 'alpha', pinned: false }, 'session-pin-signal')
+assert.deepEqual(JSON.parse(JSON.stringify(rpcCalls.at(-1).slice(0, 3))), [
+  '/dsh-skill-hub-global', 'pin', { name: 'alpha', pinned: false },
+])
+assert.equal(rpcCalls.at(-1)[3], 'session-pin-signal')
 
 const header = byName('conversation.session.header.actions').options
 assert.equal(header.id, 'session-skill-shelf')

@@ -2117,14 +2117,17 @@ window.__ModuleLoader__.load({
         }, t('filterEmpty.clear')))
       } else {
         body = h('ul', { className: 'sks-grid', 'aria-label': t('list.label') },
-          rows.map(({ skill, index }) => h(SkillCard, {
+          rows.map((skill, position) => h(SkillCard, {
             key: skill.name,
             skill,
-            position: index,
+            position,
             t,
             busy,
             invoking: activeSkillName === skill.name,
+            pinned: catalog.pins.includes(skill.name),
+            pinPending: pinPending[skill.name] === true,
             onInvoke: invoke,
+            onTogglePin: togglePin,
             hintId,
           })))
       }
@@ -2182,6 +2185,19 @@ window.__ModuleLoader__.load({
                 title: t('search.clear'),
                 onClick: clearQuery,
               }, h(CloseGlyph, { size: 14 }))),
+            h('span', { className: 'sks-sort-wrap' },
+              h('select', {
+                className: 'sks-sort',
+                value: sortMode,
+                'aria-label': t('sort.label'),
+                title: t('sort.label'),
+                onChange: event => changeSortMode(event.currentTarget.value),
+              },
+              h('option', { value: 'default' }, t('sort.default')),
+              h('option', { value: 'name-asc' }, t('sort.nameAsc')),
+              h('option', { value: 'name-desc' }, t('sort.nameDesc'))),
+              h('span', { className: 'sks-sort-chevron', 'aria-hidden': 'true' },
+                h(ChevronGlyph, { size: 12 }))),
             h('button', {
               ref: refreshRef,
               type: 'button',
@@ -2206,7 +2222,16 @@ window.__ModuleLoader__.load({
       return t('toggle.error')
     }
 
-    function GlobalSkillCard({ skill, t, onToggle, pending, error }) {
+    function GlobalSkillCard({
+      skill,
+      t,
+      onToggle,
+      pending,
+      error,
+      pinned,
+      pinPending,
+      onTogglePin,
+    }) {
       const name = String(skill.name ?? '')
       const enabled = skill.enabled !== false
       const description = typeof skill.description === 'string' && skill.description.trim() !== ''
@@ -2245,6 +2270,7 @@ window.__ModuleLoader__.load({
         className: 'askp-row',
         'data-skill-name': name,
         'data-enabled': enabled ? 'true' : 'false',
+        'data-pinned': pinned ? 'true' : 'false',
       },
         h('div', { className: 'askp-row-identity' },
           h('h2', { className: 'askp-name' }, name),
@@ -2260,6 +2286,14 @@ window.__ModuleLoader__.load({
               h('span', { className: 'askp-meta-label' }, t('meta.provider')),
               h('span', { className: 'askp-provider' }, provider)))),
         h('div', { className: 'askp-row-control' },
+          h(PinButton, {
+            t,
+            name,
+            pinned: pinned === true,
+            pending: pinPending === true,
+            className: 'askp-pin',
+            onClick: () => onTogglePin(skill),
+          }),
           h('span', { className: 'askp-switch-state' }, t(enabled ? 'toggle.on' : 'toggle.off')),
           h('button', {
             type: 'button',
@@ -2277,26 +2311,36 @@ window.__ModuleLoader__.load({
           error ? h('span', { className: 'askp-switch-error', role: 'alert' }, error) : null))
     }
 
-    function GlobalSkillPanel({ t, readCatalog, setEnabled }) {
+    function GlobalSkillPanel({ t, readCatalog, setEnabled, setPin }) {
       const [catalog, setCatalog] = React.useState({
         status: 'loading',
         skills: [],
+        pins: [],
         complete: true,
         connected: true,
       })
       const [pending, setPending] = React.useState({})
       const [errors, setErrors] = React.useState({})
+      const [pinPending, setPinPending] = React.useState({})
+      const [sortMode, changeSortMode] = useSortMode()
       const readCatalogRef = React.useRef(readCatalog)
       readCatalogRef.current = readCatalog
       const setEnabledRef = React.useRef(setEnabled)
       setEnabledRef.current = setEnabled
+      const setPinRef = React.useRef(setPin)
+      setPinRef.current = setPin
       const pendingRef = React.useRef(new Set())
       const writesRef = React.useRef(new Map())
+      const pinPendingRef = React.useRef(new Set())
+      const pinWritesRef = React.useRef(new Map())
 
       React.useEffect(() => () => {
         for (const controller of writesRef.current.values()) controller.abort()
         writesRef.current.clear()
         pendingRef.current.clear()
+        for (const controller of pinWritesRef.current.values()) controller.abort()
+        pinWritesRef.current.clear()
+        pinPendingRef.current.clear()
       }, [])
 
       React.useEffect(() => {
@@ -2319,6 +2363,7 @@ window.__ModuleLoader__.load({
                     ...skill,
                     enabled: skill.enabled !== false,
                   })),
+                  pins: cleanPins(value.pins),
                   complete: value.complete !== false,
                   connected: true,
                 })
@@ -2406,10 +2451,76 @@ window.__ModuleLoader__.load({
         })()
       }
 
+      const onTogglePin = (skill) => {
+        const name = String(skill.name ?? '')
+        if (name === '' || pinPendingRef.current.has(name)) return
+
+        const nextPinned = !catalog.pins.includes(name)
+        pinPendingRef.current.add(name)
+        setPinPending(previous => ({ ...previous, [name]: true }))
+        setErrors(previous => {
+          if (previous[name] === undefined) return previous
+          const next = { ...previous }
+          delete next[name]
+          return next
+        })
+
+        const controller = new AbortController()
+        pinWritesRef.current.set(name, controller)
+        void (async () => {
+          try {
+            const result = await setPinRef.current(
+              { name, pinned: nextPinned },
+              controller.signal,
+            )
+            if (controller.signal.aborted) return
+            if (result && result.ok === true) {
+              setCatalog(previous => {
+                const pins = result.value && Array.isArray(result.value.pins)
+                  ? cleanPins(result.value.pins)
+                  : nextPinned
+                    ? [name, ...previous.pins.filter(item => item !== name)]
+                    : previous.pins.filter(item => item !== name)
+                return previous.status === 'ready' ? { ...previous, pins } : previous
+              })
+            } else {
+              const code = result && result.ok === false && result.error
+                && typeof result.error.code === 'string'
+                ? result.error.code
+                : ''
+              setErrors(previous => ({
+                ...previous,
+                [name]: t(code === 'available-skills/persist-failed'
+                  ? 'pin.errorSave'
+                  : 'pin.error'),
+              }))
+            }
+          } catch {
+            if (controller.signal.aborted) return
+            setErrors(previous => ({ ...previous, [name]: t('pin.error') }))
+          } finally {
+            if (pinWritesRef.current.get(name) === controller) pinWritesRef.current.delete(name)
+            pinPendingRef.current.delete(name)
+            if (!controller.signal.aborted) {
+              setPinPending(previous => {
+                if (previous[name] !== true) return previous
+                const next = { ...previous }
+                delete next[name]
+                return next
+              })
+            }
+          }
+        })()
+      }
+
       const count = catalog.skills.length
       const enabledCount = catalog.skills.reduce(
         (total, skill) => total + (skill.enabled !== false ? 1 : 0),
         0,
+      )
+      const orderedSkills = useMemo(
+        () => sortSkills(catalog.skills, catalog.pins, sortMode),
+        [catalog.skills, catalog.pins, sortMode],
       )
       let summaryText = t('status.loading')
       let summaryTone = 'idle'
@@ -2469,7 +2580,7 @@ window.__ModuleLoader__.load({
           h('p', { className: 'askp-empty-body' }, t('empty.body')))
       } else {
         body = h('ul', { className: 'askp-catalog', 'aria-label': t('list.label') },
-          catalog.skills.map((skill, index) => {
+          orderedSkills.map((skill, index) => {
             const name = String(skill.name ?? index)
             return h(GlobalSkillCard, {
               key: name,
@@ -2478,6 +2589,9 @@ window.__ModuleLoader__.load({
               onToggle,
               pending: pending[name] === true,
               error: errors[name] ?? '',
+              pinned: catalog.pins.includes(name),
+              pinPending: pinPending[name] === true,
+              onTogglePin,
             })
           }))
       }
@@ -2495,15 +2609,30 @@ window.__ModuleLoader__.load({
             h('div', { className: 'askp-heading' },
               h('h1', { id: 'available-skills-page-title', className: 'askp-title' }, t('page.title')),
               h('p', { className: 'askp-subtitle' }, t('page.subtitle'))),
-            h('div', {
-              className: 'askp-summary',
-              role: 'status',
-              'aria-live': 'polite',
-              'aria-atomic': 'true',
-              'data-testid': 'available-skills-count',
-            },
-            h('span', { className: 'askp-summary-dot', 'data-tone': summaryTone, 'aria-hidden': 'true' }),
-            h('span', { className: 'askp-summary-text' }, summaryText))),
+            h('div', { className: 'askp-header-actions' },
+              h('label', { className: 'askp-sort' },
+                h('span', { className: 'askp-sort-label' }, t('sort.label')),
+                h('span', { className: 'askp-sort-wrap' },
+                  h('select', {
+                    className: 'askp-sort-select',
+                    value: sortMode,
+                    'aria-label': t('sort.label'),
+                    onChange: event => changeSortMode(event.currentTarget.value),
+                  },
+                  h('option', { value: 'default' }, t('sort.default')),
+                  h('option', { value: 'name-asc' }, t('sort.nameAsc')),
+                  h('option', { value: 'name-desc' }, t('sort.nameDesc'))),
+                  h('span', { className: 'askp-sort-chevron', 'aria-hidden': 'true' },
+                    h(ChevronGlyph, { size: 12 })))),
+              h('div', {
+                className: 'askp-summary',
+                role: 'status',
+                'aria-live': 'polite',
+                'aria-atomic': 'true',
+                'data-testid': 'available-skills-count',
+              },
+              h('span', { className: 'askp-summary-dot', 'data-tone': summaryTone, 'aria-hidden': 'true' }),
+              h('span', { className: 'askp-summary-text' }, summaryText)))),
           banners.length === 0 ? null : h('div', { className: 'askp-banners' }, banners),
           body,
           catalog.status === 'ready'
@@ -2562,6 +2691,9 @@ window.__ModuleLoader__.load({
           ctx.sidebarRight.openTab(KIND)
         }
 
+        const setPin = (request, signal) =>
+          ctx.connection.rpc.call(GLOBAL_CHANNEL, 'pin', request, signal)
+
         ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
           name: 'sidebar.right.pane.tab',
           key: DEFINITION_ID,
@@ -2569,6 +2701,7 @@ window.__ModuleLoader__.load({
           inject: sessionId => ({
             readCatalog: (request, signal) =>
               ctx.connection.rpc.call(CHANNEL, 'list', { sessionId, ...request }, signal),
+            setPin,
           }),
         }, SkillShelfPanel))
 
@@ -2595,6 +2728,7 @@ window.__ModuleLoader__.load({
               ctx.connection.rpc.call(GLOBAL_CHANNEL, 'read', request, signal),
             setEnabled: (request, signal) =>
               ctx.connection.rpc.call(GLOBAL_CHANNEL, 'set', request, signal),
+            setPin,
           }),
         }, GlobalSkillPanel))
 

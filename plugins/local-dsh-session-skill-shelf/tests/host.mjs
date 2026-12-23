@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 const home = await mkdtemp(join(tmpdir(), 'skill-hub-check-'))
 process.env.DSH_HOME = home
@@ -138,12 +138,14 @@ assert.equal(result.ok, true)
 assert.equal(result.value.complete, true)
 assert.deepEqual(result.value.skills.map(skill => skill.name), ['alpha', 'beta'])
 assert.deepEqual(result.value.skills.map(skill => skill.enabled), [true, true])
+assert.deepEqual(result.value.pins, [])
 const originalRevision = result.value.revision
 
 let sessionResult = await first.callSession({ sessionId: 'session-a' })
 assert.equal(sessionResult.ok, true)
 assert.deepEqual(sessionResult.value.skills.map(skill => skill.name), ['alpha', 'beta'])
 assert.equal(sessionResult.value.skills[0].description, 'Alpha description')
+assert.deepEqual(sessionResult.value.pins, [])
 
 // Both views share one revision and one change wake-up from the enable gate.
 const waitingGlobal = first.callGlobal('read', { since: originalRevision })
@@ -178,6 +180,32 @@ const stateFile = join(
   'disabled-skills.json',
 )
 assert.deepEqual(JSON.parse(await readFile(stateFile, 'utf8')), { version: 1, disabled: ['alpha'] })
+const pinStateFile = join(dirname(stateFile), 'pinned-skills.json')
+
+// Pin order is shared by both views and wakes both of their long-polls.
+const pinRevision = result.value.revision
+const waitingPinGlobal = first.callGlobal('read', { since: pinRevision })
+const waitingPinSession = first.callSession({ sessionId: 'session-a', since: pinRevision })
+let pinResult = await first.callGlobal('pin', { name: 'beta', pinned: true })
+assert.equal(pinResult.ok, true)
+assert.deepEqual(pinResult.value, { name: 'beta', pinned: true, pins: ['beta'] })
+result = await waitingPinGlobal
+assert.equal(result.ok, true)
+assert.ok(result.value.revision > pinRevision)
+assert.deepEqual(result.value.pins, ['beta'])
+sessionResult = await waitingPinSession
+assert.deepEqual(sessionResult.value.skills.map(skill => skill.name), ['beta'])
+assert.deepEqual(sessionResult.value.pins, ['beta'])
+assert.deepEqual(JSON.parse(await readFile(pinStateFile, 'utf8')), { version: 1, pinned: ['beta'] })
+
+pinResult = await first.callGlobal('pin', { name: 'alpha', pinned: true })
+assert.deepEqual(pinResult.value.pins, ['alpha', 'beta'])
+pinResult = await first.callGlobal('pin', { name: 'alpha', pinned: false })
+assert.deepEqual(pinResult.value.pins, ['beta'])
+assert.deepEqual(JSON.parse(await readFile(pinStateFile, 'utf8')), { version: 1, pinned: ['beta'] })
+assert.equal((await first.callGlobal('pin', { name: 'Bad Name', pinned: true })).error.code, 'available-skills/bad-request')
+assert.equal((await first.callGlobal('pin', { name: 'alpha', pinned: 'yes' })).error.code, 'available-skills/bad-request')
+assert.equal((await first.callGlobal('pin', { name: 'alpha', pinned: true }, GUEST)).error.code, 'available-skills/forbidden')
 
 assert.equal((await first.callGlobal('read', {}, GUEST)).error.code, 'available-skills/forbidden')
 assert.equal((await first.callGlobal('set', { name: 'alpha', enabled: true }, GUEST)).error.code, 'available-skills/forbidden')
@@ -196,6 +224,7 @@ assert.equal((await skills.get('alpha')).name, 'alpha')
 const second = createContext(skills)
 result = await second.callGlobal('read', {})
 assert.equal(result.value.skills.find(skill => skill.name === 'alpha').enabled, false)
+assert.deepEqual(result.value.pins, ['beta'])
 assert.deepEqual((await skills.snapshot()).skills.map(skill => skill.name), ['beta'])
 
 // A second copy joining the gate must not remove the filter when the first unloads.
@@ -207,6 +236,7 @@ assert.equal(result.ok, true)
 assert.deepEqual((await skills.snapshot()).skills.map(skill => skill.name), ['alpha', 'beta'])
 sessionResult = await third.callSession({ sessionId: 'session-a' })
 assert.deepEqual(sessionResult.value.skills.map(skill => skill.name), ['alpha', 'beta'])
+assert.deepEqual(sessionResult.value.pins, ['beta'])
 assert.deepEqual(JSON.parse(await readFile(stateFile, 'utf8')), { version: 1, disabled: [] })
 await third.dispose()
 assert.equal(Object.hasOwn(skills, 'snapshot'), false)
@@ -266,9 +296,27 @@ assert.equal(enableBeta.ok, true)
 assert.deepEqual(JSON.parse(await readFile(stateFile, 'utf8')), { version: 1, disabled: [] })
 alphaResult = await alphaInstance.callGlobal('read', {})
 assert.deepEqual(alphaResult.value.skills.map(skill => skill.enabled), [true, true])
+assert.deepEqual(alphaResult.value.pins, ['beta'])
+
+// Pin writes are serialized too, and invalidate readers of the shared catalog.
+const pinWait = alphaInstance.callGlobal('read', { since: alphaResult.value.revision })
+const [pinAlphaResult, unpinBetaResult] = await Promise.all([
+  alphaInstance.callGlobal('pin', { name: 'alpha', pinned: true }),
+  betaInstance.callGlobal('pin', { name: 'beta', pinned: false }),
+])
+assert.equal(pinAlphaResult.ok, true)
+assert.equal(unpinBetaResult.ok, true)
+assert.deepEqual(pinAlphaResult.value.pins, ['alpha', 'beta'])
+assert.deepEqual(unpinBetaResult.value.pins, ['alpha'])
+const pinAfter = await pinWait
+assert.equal(pinAfter.ok, true)
+assert.ok(pinAfter.value.revision > alphaResult.value.revision)
+alphaResult = await alphaInstance.callGlobal('read', {})
+assert.deepEqual(alphaResult.value.pins, ['alpha'])
+assert.deepEqual(JSON.parse(await readFile(pinStateFile, 'utf8')), { version: 1, pinned: ['alpha'] })
 await alphaInstance.dispose()
 await betaInstance.dispose()
 assert.equal(Object.hasOwn(sharedSkills, 'snapshot'), false)
 
 await rm(home, { recursive: true, force: true })
-console.log('host tests: gate, shared invalidation, resilient toggles, abort, concurrency and cleanup OK')
+console.log('host tests: gate, switches, pins, shared invalidation, abort, concurrency and cleanup OK')
