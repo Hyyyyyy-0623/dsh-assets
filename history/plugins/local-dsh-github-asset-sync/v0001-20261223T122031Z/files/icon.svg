@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <linearGradient id="gas-icon-cloud" x1="8" y1="9" x2="29" y2="29" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4C9FD4"/>
+      <stop offset="1" stop-color="#2B66BC"/>
+    </linearGradient>
+  </defs>
+  <path d="M11.1 27.2h14.1a5.3 5.3 0 0 0 .9-10.52A7.55 7.55 0 0 0 11.7 14.8a6.25 6.25 0 0 0-.6 12.4Z" fill="url(#gas-icon-cloud)"/>
+  <path d="M18 25.15v-8.05" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="m14.35 20.75 3.65-3.65 3.65 3.65" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M28.55 5.1l.68 1.48 1.48.68-1.48.68-.68 1.48-.68-1.48-1.48-.68 1.48-.68.68-1.48Z" fill="#E4A23D"/>
+</svg>

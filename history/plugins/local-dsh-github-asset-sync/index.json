@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "asset": {
+    "kind": "plugin",
+    "name": "@local/dsh-github-asset-sync",
+    "path": "plugins/local-dsh-github-asset-sync"
+  },
+  "historyRoot": "history/plugins/local-dsh-github-asset-sync",
+  "metadataPath": "plugins/local-dsh-github-asset-sync/UPDATE.md",
+  "latestVersion": "v0001-20261223T122031Z",
+  "versions": [
+    {
+      "id": "v0001-20261223T122031Z",
+      "sequence": 1,
+      "createdAt": "2026-12-23T12:20:31.345Z",
+      "sessionId": "session-a67d7afe-a103-40d5-8e31-8817770731e1",
+      "transport": "github-api",
+      "fileCount": 9,
+      "added": [],
+      "modified": [
+        "README.md",
+        "index.js",
+        "locale/en.json",
+        "locale/zh.json",
+        "package.json",
+        "tests/host.test.mjs"
+      ],
+      "deleted": [],
+      "snapshot": "history/plugins/local-dsh-github-asset-sync/v0001-20261223T122031Z"
+    }
+  ]
+}

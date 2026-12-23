@@ -16,6 +16,7 @@ const {
   gitBlobSha,
   isValidBranchName,
   isValidGitHubRepoUrl,
+  planAssetUpdates,
   resolveGitHubApiAuth,
   repoWebInfo,
   syncAssetsViaApi,
@@ -204,14 +205,19 @@ test('pushes a commit, reports up-to-date, then pushes an optimized asset change
       branch: 'main',
       repoDir: join(base, 'staging'),
       sessionId: 'test-session',
+      now: Date.UTC(2026, 11, 23, 15, 0, 0),
     }
     const first = await syncAssetsToGit([asset], options)
     assert.equal(first.kind, 'pushed')
     assert.ok(first.changedFiles >= 2)
+    assert.equal(first.assetFilesChanged, 2)
     const tree = git(['--git-dir', bare, 'ls-tree', '-r', '--name-only', 'main'], base)
     assert.match(tree, /skills\/demo\/SKILL\.md/)
     assert.match(tree, /skills\/demo\/scripts\/run\.txt/)
     assert.match(tree, /README\.md/)
+    assert.match(tree, /skills\/demo\/UPDATE\.md/)
+    assert.match(tree, /history\/skills\/demo\/v0001-20261223T150000Z\/index\.json|history\/skills\/demo\/index\.json/)
+    assert.match(tree, /history\/skills\/demo\/v0001-20261223T150000Z\/files\/SKILL\.md/)
 
     const second = await syncAssetsToGit([asset], options)
     assert.equal(second.kind, 'up_to_date')
@@ -221,10 +227,14 @@ test('pushes a commit, reports up-to-date, then pushes an optimized asset change
     write(join(workspace.cwd, '.dsh', 'skills', 'demo', 'SKILL.md'), '---\nname: demo\n---\nOptimized skill\n')
     const third = await syncAssetsToGit([asset], options)
     assert.equal(third.kind, 'pushed')
-    assert.equal(third.changedFiles, 1)
+    assert.equal(third.assetFilesChanged, 1)
     assert.notEqual(third.commit, first.commit)
     const body = git(['--git-dir', bare, 'show', 'main:skills/demo/SKILL.md'], base)
     assert.match(body, /Optimized skill/)
+    const treeAfterOptimize = git(['--git-dir', bare, 'ls-tree', '-r', '--name-only', 'main'], base)
+    assert.match(treeAfterOptimize, /history\/skills\/demo\/v0001-20261223T150000Z\/files\/SKILL\.md/)
+    assert.match(treeAfterOptimize, /history\/skills\/demo\/v0002-20261223T150000Z\/files\/SKILL\.md/)
+    assert.match(treeAfterOptimize, /history\/skills\/demo\/v0002-20261223T150000Z\/UPDATE\.md/)
   } finally {
     rmSync(base, { recursive: true, force: true })
   }
@@ -233,6 +243,7 @@ test('pushes a commit, reports up-to-date, then pushes an optimized asset change
 function makeFakeGitHub(initialTree, { failPatchOnce = false } = {}) {
   const trees = new Map([['t0', new Map(initialTree.map(entry => [entry.path, entry]))]])
   const commits = new Map([['c0', { tree: { sha: 't0' }, parents: [], message: 'Initial commit' }]])
+  const blobContents = new Map()
   let ref = 'c0'
   let treeCounter = 0
   let commitCounter = 0
@@ -259,10 +270,18 @@ function makeFakeGitHub(initialTree, { failPatchOnce = false } = {}) {
       const tree = trees.get(match[1])
       return tree ? respond(200, { sha: match[1], tree: [...tree.values()], truncated: false }) : respond(404, { message: 'No tree' })
     }
+    if (method === 'GET' && (match = /^\/repos\/o\/r\/git\/blobs\/([^/]+)$/.exec(path))) {
+      const content = blobContents.get(match[1])
+      return content
+        ? respond(200, { sha: match[1], size: content.length, encoding: 'base64', content: content.toString('base64') })
+        : respond(404, { message: 'No blob' })
+    }
     if (method === 'POST' && path === '/repos/o/r/git/blobs') {
       const body = JSON.parse(init.body)
       const content = Buffer.from(body.content, body.encoding === 'base64' ? 'base64' : 'utf8')
-      return respond(201, { sha: gitBlobSha(content) })
+      const sha = gitBlobSha(content)
+      blobContents.set(sha, content)
+      return respond(201, { sha })
     }
     if (method === 'POST' && path === '/repos/o/r/git/trees') {
       const body = JSON.parse(init.body)
@@ -275,6 +294,9 @@ function makeFakeGitHub(initialTree, { failPatchOnce = false } = {}) {
         const sha = entry.content !== undefined
           ? gitBlobSha(Buffer.from(entry.content, 'utf8'))
           : entry.sha
+        if (entry.content !== undefined) {
+          blobContents.set(sha, Buffer.from(entry.content, 'utf8'))
+        }
         merged.set(entry.path, { path: entry.path, mode: entry.mode, type: entry.type, sha })
       }
       const id = `t${++treeCounter}`
@@ -304,8 +326,10 @@ function makeFakeGitHub(initialTree, { failPatchOnce = false } = {}) {
   }
   return {
     calls,
+    blobContents,
     commits,
     fakeFetch,
+    blob: sha => blobContents.get(sha),
     getRef: () => ref,
     tree: () => trees.get(commits.get(ref).tree.sha),
   }
@@ -338,17 +362,26 @@ test('GitHub API upload sends only changed files, handles deletions, and retries
     ]
     const github = makeFakeGitHub(initialTree, { failPatchOnce: true })
     globalThis.fetch = github.fakeFetch
-    const options = { owner: 'o', repo: 'r', branch: 'main', token: 'test-token', sessionId: 'session-api' }
+    const options = {
+      owner: 'o',
+      repo: 'r',
+      branch: 'main',
+      token: 'test-token',
+      sessionId: 'session-api',
+      now: Date.UTC(2026, 11, 23, 15, 0, 0),
+    }
 
     const result = await syncAssetsViaApi([asset], options)
     assert.equal(result.kind, 'pushed')
     assert.equal(result.transport, 'github-api')
-    assert.equal(result.changedFiles, 4)
+    assert.equal(result.changedFiles, 11)
+    assert.equal(result.assetFilesChanged, 4)
     assert.equal(result.skipped, 1)
     assert.deepEqual(result.assets, ['api-skill'])
+    assert.deepEqual(result.versions.map(version => version.version), ['v0001-20261223T150000Z'])
     assert.equal(github.calls.filter(call => call.startsWith('PATCH')).length, 2)
-    // The injected non-fast-forward retry rebuilds the tree, so the one binary blob is created once per attempt.
-    assert.equal(github.calls.filter(call => call.endsWith('/git/blobs')).length, 2)
+    // Canonical and snapshot copies share one uploaded blob, reused again by the retry.
+    assert.equal(github.calls.filter(call => call.endsWith('/git/blobs')).length, 1)
     const files = github.tree()
     assert.equal(files.get('skills/api-skill/SKILL.md').sha, gitBlobSha(Buffer.from('same content\n')))
     assert.equal(files.get('skills/api-skill/changed.txt').sha, gitBlobSha(Buffer.from('new content\n')))
@@ -358,9 +391,28 @@ test('GitHub API upload sends only changed files, handles deletions, and retries
     assert.ok(!files.has('skills/api-skill/.env'))
     assert.ok(![...files.keys()].some(path => path.includes('node_modules')))
     assert.ok(files.has('skills/other/keep.txt'))
+    assert.ok(files.has('skills/api-skill/UPDATE.md'))
+    assert.ok(files.has('history/skills/api-skill/index.json'))
+    const versionRoot = 'history/skills/api-skill/v0001-20261223T150000Z'
+    assert.ok(files.has(`${versionRoot}/files/SKILL.md`))
+    assert.ok(files.has(`${versionRoot}/files/changed.txt`))
+    assert.ok(files.has(`${versionRoot}/files/logo.bin`))
+    assert.ok(files.has(`${versionRoot}/UPDATE.md`))
+    const updateDoc = github.blob(files.get('skills/api-skill/UPDATE.md').sha).toString('utf8')
+    assert.match(updateDoc, /^# 更新说明：api-skill/m)
+    assert.match(updateDoc, /v0001-20261223T150000Z/)
+    assert.match(updateDoc, /新增（2）/)
+    assert.match(updateDoc, /修改（1）/)
+    assert.match(updateDoc, /删除（1）/)
+    const historyIndex = JSON.parse(github.blob(files.get('history/skills/api-skill/index.json').sha).toString('utf8'))
+    assert.equal(historyIndex.schemaVersion, 1)
+    assert.equal(historyIndex.versions.length, 1)
+    assert.equal(historyIndex.metadataPath, 'skills/api-skill/UPDATE.md')
+    assert.deepEqual(historyIndex.versions[0].added.sort(), ['logo.bin', 'new.txt'])
     const commit = github.commits.get(github.getRef())
     assert.match(commit.message, /Session: session-api/)
     assert.match(commit.message, /Transport: github-api/)
+    assert.match(commit.message, /Versions: api-skill=v0001-20261223T150000Z/)
 
     const beforeNoop = github.calls.length
     const again = await syncAssetsViaApi([asset], options)
@@ -370,6 +422,32 @@ test('GitHub API upload sends only changed files, handles deletions, and retries
     assert.deepEqual(again.assets, ['api-skill'])
     const noopCalls = github.calls.slice(beforeNoop)
     assert.equal(noopCalls.filter(call => call.startsWith('POST ') || call.startsWith('PATCH ')).length, 0)
+
+    write(join(source, 'SKILL.md'), 'optimized content\n')
+    const optimized = await syncAssetsViaApi([asset], {
+      ...options,
+      now: Date.UTC(2026, 11, 23, 15, 5, 0),
+    })
+    assert.equal(optimized.kind, 'pushed')
+    assert.equal(optimized.assetFilesChanged, 1)
+    assert.equal(optimized.changedFiles, 8)
+    assert.deepEqual(optimized.versions.map(version => version.version), ['v0002-20261223T150500Z'])
+    const filesAfterOptimize = github.tree()
+    assert.ok(filesAfterOptimize.has('history/skills/api-skill/v0001-20261223T150000Z/files/SKILL.md'))
+    assert.ok(filesAfterOptimize.has('history/skills/api-skill/v0002-20261223T150500Z/files/SKILL.md'))
+    assert.equal(
+      github.blob(filesAfterOptimize.get('history/skills/api-skill/v0001-20261223T150000Z/files/SKILL.md').sha).toString('utf8'),
+      'same content\n',
+    )
+    assert.equal(
+      github.blob(filesAfterOptimize.get('history/skills/api-skill/v0002-20261223T150500Z/files/SKILL.md').sha).toString('utf8'),
+      'optimized content\n',
+    )
+    const secondIndex = JSON.parse(github.blob(filesAfterOptimize.get('history/skills/api-skill/index.json').sha).toString('utf8'))
+    assert.equal(secondIndex.versions.length, 2)
+    const secondUpdateDoc = github.blob(filesAfterOptimize.get('skills/api-skill/UPDATE.md').sha).toString('utf8')
+    assert.match(secondUpdateDoc, /v0001-20261223T150000Z/)
+    assert.match(secondUpdateDoc, /v0002-20261223T150500Z/)
   } finally {
     globalThis.fetch = realFetch
     rmSync(workspace.base, { recursive: true, force: true })
@@ -389,6 +467,71 @@ test('GitHub API auth prefers an explicit environment token over running the CLI
     if (previousGithub === undefined) delete process.env.GITHUB_TOKEN
     else process.env.GITHUB_TOKEN = previousGithub
   }
+})
+
+test('flat skills keep their own UPDATE doc and an existing UPDATE.md is never overwritten', async () => {
+  const now = Date.UTC(2026, 11, 23, 16, 0, 0)
+  const flat = {
+    kind: 'skill',
+    name: 'flat-skill',
+    flat: true,
+    present: true,
+    ignored: false,
+    remotePath: 'skills/flat-skill.md',
+    files: new Map([['skills/flat-skill.md', Buffer.from('# Flat skill\n')]]),
+  }
+  const flatPlan = await planAssetUpdates([flat], new Map(), {
+    sessionId: 'flat-session',
+    transport: 'github-api',
+    now,
+    readHistory: async () => null,
+  })
+  const flatPaths = flatPlan.upserts.map(change => change.path)
+  assert.ok(flatPaths.includes('skills/flat-skill.md'))
+  assert.ok(flatPaths.includes('skills/flat-skill.UPDATE.md'))
+  const flatVersionRoot = 'history/skills/flat-skill/v0001-20261223T160000Z'
+  assert.ok(flatPaths.includes(`${flatVersionRoot}/files/flat-skill.md`))
+  assert.ok(flatPaths.includes(`${flatVersionRoot}/UPDATE.md`))
+  assert.ok(flatPaths.includes('history/skills/flat-skill/index.json'))
+  const flatIndex = flatPlan.upserts.find(change => change.path === 'history/skills/flat-skill/index.json').content
+  const flatDoc = flatPlan.upserts.find(change => change.path === 'skills/flat-skill.UPDATE.md').content.toString('utf8')
+  assert.match(flatDoc, /\.\.\/history\/skills\/flat-skill\/v0001-20261223T160000Z\//)
+  const flatRemote = new Map(flatPlan.upserts.map(change => [change.path, {
+    path: change.path,
+    type: 'blob',
+    sha: gitBlobSha(change.content),
+  }]))
+  const flatAgain = await planAssetUpdates([flat], flatRemote, {
+    sessionId: 'flat-session',
+    transport: 'github-api',
+    now,
+    readHistory: async path => flatPlan.upserts.find(change => change.path === path)?.content ?? null,
+  })
+  assert.equal(flatAgain.upserts.length + flatAgain.deletions.length, 0)
+  assert.ok(flatIndex.toString('utf8').includes('"versions"'))
+
+  const collision = {
+    kind: 'plugin',
+    name: '@local/collision',
+    flat: false,
+    present: true,
+    ignored: false,
+    remotePath: 'plugins/local-collision',
+    files: new Map([
+      ['plugins/local-collision/UPDATE.md', Buffer.from('My own update notes\n')],
+      ['plugins/local-collision/SKILL.md', Buffer.from('# Collision test\n')],
+    ]),
+  }
+  const collisionPlan = await planAssetUpdates([collision], new Map(), {
+    sessionId: 'collision-session',
+    transport: 'github-api',
+    now,
+    readHistory: async () => null,
+  })
+  const collisionMap = new Map(collisionPlan.upserts.map(change => [change.path, change]))
+  assert.equal(collisionMap.get('plugins/local-collision/UPDATE.md').content.toString('utf8'), 'My own update notes\n')
+  assert.ok(collisionMap.has('plugins/local-collision/UPDATE.dsh.md'))
+  assert.ok(collisionMap.has('history/plugins/local-collision/v0001-20261223T160000Z/files/UPDATE.md'))
 })
 
 test('validates GitHub repository links and formats commit links', () => {

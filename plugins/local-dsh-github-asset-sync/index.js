@@ -25,7 +25,7 @@ import {
 } from 'node:fs/promises'
 import { execFile, spawn } from 'node:child_process'
 import { homedir } from 'node:os'
-import { basename, dirname, extname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, parse, posix as pathPosix, relative, resolve, sep } from 'node:path'
 
 const CHANNEL = '/dsh-github-asset-sync'
 const TOOL_NAME = 'github_asset_sync'
@@ -36,6 +36,7 @@ const MAX_ASSET_FILES = 5000
 const MAX_ERROR_LENGTH = 600
 const MAX_INLINE_TEXT_BYTES = 1024 * 1024
 const GITHUB_API_ROOT = 'https://api.github.com'
+const UPDATE_DOC_NAMES = ['UPDATE.md', 'UPDATE.dsh.md', 'UPDATE.sync.md', 'UPDATE.auto.md']
 const DEFAULT_REPO_URL = 'https://github.com/Hyyyyyy-0623/dsh-assets.git'
 const DEFAULT_BRANCH = 'main'
 const STATUSES = new Set(['idle', 'success', 'up_to_date', 'error', 'syncing'])
@@ -404,6 +405,7 @@ const FILE_TOOL_NAMES = new Set([
 ])
 
 function parseJson(value) {
+  if (Buffer.isBuffer(value)) value = value.toString('utf8')
   if (value !== null && typeof value === 'object') return value
   if (typeof value !== 'string') return null
   try {
@@ -747,29 +749,54 @@ async function prepareStagingRepo(repoUrl, branch, repoDir) {
   }
 }
 
-async function syncAssetsToGit(assets, { repoUrl, branch, repoDir, sessionId }) {
+async function syncAssetsToGit(assets, { repoUrl, branch, repoDir, sessionId, now = Date.now() }) {
   await prepareStagingRepo(repoUrl, branch, repoDir)
-  const stats = newCopyStats()
-  const copied = []
+  const localAssets = []
+  let skipped = 0
   for (const asset of assets) {
-    const result = await copyAssetToRepo(asset, repoDir)
-    stats.files += result.files
-    stats.bytes += result.bytes
-    stats.skipped += result.skipped ?? 0
-    if (result.files > 0) copied.push(asset)
+    const collected = await collectAssetFiles(asset)
+    localAssets.push({ ...asset, ...collected })
+    skipped += collected.skipped
   }
-
-  const status = await gitOk(['status', '--porcelain'], repoDir, 30000)
-  if (status.trim() === '') {
+  const remoteMap = await readGitTreeMap(repoDir)
+  const readHistory = async relativePath => {
+    try {
+      return await readFile(join(repoDir, relativePath))
+    } catch {
+      return null
+    }
+  }
+  const plan = await planAssetUpdates(localAssets, remoteMap, {
+    sessionId,
+    transport: 'git',
+    now,
+    readHistory,
+  })
+  if (plan.upserts.length === 0 && plan.deletions.length === 0) {
     const head = await runGitProc(['rev-parse', 'HEAD'], repoDir, 15000)
     return {
       kind: 'up_to_date',
       commit: head.ok ? head.stdout.trim() : '',
       transport: 'git',
       changedFiles: 0,
-      skipped: stats.skipped,
-      assets: copied.map(asset => asset.name),
+      assetFilesChanged: 0,
+      skipped,
+      assets: plan.includedNames,
+      versions: [],
     }
+  }
+
+  const repositoryRoot = resolve(repoDir)
+  for (const path of plan.deletions) {
+    const fullPath = resolve(repositoryRoot, path)
+    if (!isPathInside(fullPath, repositoryRoot)) throw new Error('Deletion escaped the staging repository.')
+    await rm(fullPath, { force: true })
+  }
+  for (const change of plan.upserts) {
+    const fullPath = resolve(repositoryRoot, change.path)
+    if (!isPathInside(fullPath, repositoryRoot)) throw new Error('Asset destination escaped the staging repository.')
+    await mkdir(dirname(fullPath), { recursive: true })
+    await writeFile(fullPath, change.content)
   }
 
   await gitOk(['add', '-A'], repoDir, 60000)
@@ -781,20 +808,26 @@ async function syncAssetsToGit(assets, { repoUrl, branch, repoDir, sessionId }) 
       commit: head.ok ? head.stdout.trim() : '',
       transport: 'git',
       changedFiles: 0,
-      skipped: stats.skipped,
-      assets: copied.map(asset => asset.name),
+      assetFilesChanged: 0,
+      skipped,
+      assets: plan.includedNames,
+      versions: [],
     }
   }
-
   const changedFiles = staged.split(/\r?\n/).filter(Boolean).length
-  const names = [...new Set(copied.map(asset => asset.name))]
+  const names = plan.changedNames
   const shownNames = names.slice(0, 8).join(', ')
   const more = names.length > 8 ? `, +${names.length - 8} more` : ''
+  const versionNames = plan.versions.slice(0, 8)
+    .map(version => `${version.name}=${version.version}`)
+    .join(', ')
+  const moreVersions = plan.versions.length > 8 ? `, +${plan.versions.length - 8} more` : ''
   const message = [
     'Sync assets from DSH session',
     '',
     `Session: ${sessionId}`,
-    `Assets: ${shownNames}${more}`,
+    `Assets: ${shownNames || '(file changes only)'}${more}`,
+    versionNames ? `Versions: ${versionNames}${moreVersions}` : '',
     'Transport: git',
   ].join('\n')
   let commit = await runGitProc(['-c', 'commit.gpgsign=false', 'commit', '-m', message], repoDir, 60000)
@@ -826,8 +859,10 @@ async function syncAssetsToGit(assets, { repoUrl, branch, repoDir, sessionId }) 
     commit: head,
     transport: 'git',
     changedFiles,
-    skipped: stats.skipped,
+    assetFilesChanged: plan.assetFilesChanged,
+    skipped,
     assets: names,
+    versions: plan.versions,
   }
 }
 
@@ -836,6 +871,21 @@ function gitBlobSha(buffer) {
     .update(`blob ${buffer.length}\0`)
     .update(buffer)
     .digest('hex')
+}
+
+async function readGitTreeMap(repoDir) {
+  const result = await runGitProc(['ls-tree', '-r', '-z', 'HEAD'], repoDir, 30000)
+  if (!result.ok) throw gitFailure(result, 'git ls-tree')
+  const map = new Map()
+  for (const record of result.stdout.split('\0')) {
+    if (record === '') continue
+    const tab = record.indexOf('\t')
+    if (tab < 0) continue
+    const [mode, type, sha] = record.slice(0, tab).split(' ')
+    const path = record.slice(tab + 1)
+    if (type === 'blob' && path) map.set(path, { path, type: 'blob', sha, mode })
+  }
+  return map
 }
 
 function canInlineTreeText(buffer) {
@@ -957,45 +1007,266 @@ async function collectAssetFiles(asset) {
   return { present: true, files, skipped: skippedTotal(stats), ignored: false }
 }
 
-function planApiChanges(assets, treeEntries) {
-  const remote = new Map()
-  for (const entry of treeEntries ?? []) {
-    if (entry && entry.type === 'blob' && typeof entry.path === 'string' && typeof entry.sha === 'string') {
-      remote.set(entry.path, entry)
-    }
+function assetRelativePath(asset, fullPath) {
+  if (asset.flat) return pathPosix.basename(fullPath)
+  const prefix = `${asset.remotePath}/`
+  return fullPath.startsWith(prefix) ? fullPath.slice(prefix.length) : pathPosix.basename(fullPath)
+}
+
+function assetFullPath(asset, relativePath) {
+  return asset.flat ? asset.remotePath : `${asset.remotePath}/${relativePath}`
+}
+
+function assetHistoryBase(asset) {
+  const kindDirectory = asset.kind === 'skill' ? 'skills' : 'plugins'
+  const leaf = asset.remotePath.split('/').pop() ?? asset.remotePath
+  const slug = asset.flat ? leaf.replace(/\.md$/i, '') : leaf
+  return `history/${kindDirectory}/${slug}`
+}
+
+function chooseUpdateDocPath(asset, localFiles) {
+  if (asset.flat) {
+    const path = asset.remotePath
+    const slash = path.lastIndexOf('/')
+    const dot = path.lastIndexOf('.')
+    return dot > slash ? `${path.slice(0, dot)}.UPDATE.md` : `${path}.UPDATE.md`
   }
-  const upserts = []
-  const deletions = []
-  const changedNames = []
-  const includedNames = []
-  for (const asset of assets) {
-    if (!asset.present || asset.ignored) continue
-    includedNames.push(asset.name)
-    const prefix = asset.remotePath
-    const local = asset.files instanceof Map ? asset.files : new Map()
-    let changed = false
-    for (const [path, content] of local) {
-      const sha = gitBlobSha(content)
-      if (remote.get(path)?.sha !== sha) {
-        upserts.push({ path, content, sha })
-        changed = true
-      }
+  for (const name of UPDATE_DOC_NAMES) {
+    const candidate = `${asset.remotePath}/${name}`
+    if (!localFiles.has(candidate)) return candidate
+  }
+  throw new Error(
+    `Cannot add a generated update description for ${asset.name}: all reserved filenames (${UPDATE_DOC_NAMES.join(', ')}) already exist in the asset.`,
+  )
+}
+
+function compactUtc(ms) {
+  return new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')
+}
+
+function normalizeHistoryIndex(raw, historyRoot) {
+  const parsed = parseJson(raw)
+  if (!parsed || parsed.schemaVersion !== 1 || !Array.isArray(parsed.versions)) return null
+  const versions = []
+  for (const item of parsed.versions) {
+    if (!item || typeof item.id !== 'string' || !Number.isInteger(item.sequence)
+      || typeof item.createdAt !== 'string') continue
+    const strings = value => Array.isArray(value)
+      ? value.filter(entry => typeof entry === 'string')
+      : []
+    versions.push({
+      id: item.id,
+      sequence: item.sequence,
+      createdAt: item.createdAt,
+      sessionId: typeof item.sessionId === 'string' ? item.sessionId : '',
+      transport: item.transport === 'github-api' || item.transport === 'git' ? item.transport : '',
+      fileCount: Number.isFinite(item.fileCount) ? item.fileCount : 0,
+      added: strings(item.added),
+      modified: strings(item.modified),
+      deleted: strings(item.deleted),
+      snapshot: typeof item.snapshot === 'string' ? item.snapshot : `${historyRoot}/${item.id}`,
+    })
+  }
+  if (versions.length === 0) return null
+  return {
+    schemaVersion: 1,
+    metadataPath: typeof parsed.metadataPath === 'string' ? parsed.metadataPath : null,
+    latestVersion: typeof parsed.latestVersion === 'string'
+      ? parsed.latestVersion
+      : versions[versions.length - 1].id,
+    versions,
+  }
+}
+
+function diffAssetFiles(asset, localFiles, remoteMap, previousMetadataPath) {
+  const prefix = asset.remotePath
+  const added = []
+  const modified = []
+  const deleted = []
+  for (const [fullPath, content] of localFiles) {
+    const relativePath = assetRelativePath(asset, fullPath)
+    const remoteEntry = remoteMap.get(fullPath)
+    if (!remoteEntry || remoteEntry.type !== 'blob') added.push(relativePath)
+    else if (remoteEntry.sha !== gitBlobSha(content)) modified.push(relativePath)
+  }
+  for (const [fullPath, remoteEntry] of remoteMap) {
+    if (!remoteEntry || remoteEntry.type !== 'blob') continue
+    if (asset.flat) {
+      if (fullPath !== prefix) continue
+    } else if (!fullPath.startsWith(`${prefix}/`)) {
+      continue
     }
-    for (const path of remote.keys()) {
-      if (path === prefix || path.startsWith(`${prefix}/`)) {
-        if (!local.has(path)) {
-          deletions.push(path)
-          changed = true
-        }
-      }
-    }
-    if (changed && !changedNames.includes(asset.name)) changedNames.push(asset.name)
+    if (previousMetadataPath && fullPath === previousMetadataPath && !localFiles.has(fullPath)) continue
+    if (!localFiles.has(fullPath)) deleted.push(assetRelativePath(asset, fullPath))
   }
   return {
-    upserts,
-    deletions,
+    added: added.sort(),
+    modified: modified.sort(),
+    deleted: deleted.sort(),
+  }
+}
+
+function renderUpdateDoc(index, asset, docPath) {
+  const latest = index.versions[index.versions.length - 1]
+  const lines = [
+    `# 更新说明：${asset.name}`,
+    '',
+    '> 本文件由 `dsh-github-asset-sync` 自动生成，请勿手动编辑；每次同步都会记录更新并保留完整历史快照。',
+    '',
+    `- 资产类型：${asset.kind === 'skill' ? 'Skill' : '插件'}`,
+    `- 资产路径：\`${asset.remotePath}\``,
+    `- 当前版本：\`${latest.id}\``,
+    `- 最近更新：${latest.createdAt}`,
+    `- 同步会话：\`${latest.sessionId}\``,
+    `- 上传通道：\`${latest.transport}\``,
+    `- 历史版本数：${index.versions.length}`,
+    `- 最新快照：\`${latest.snapshot}/\``,
+    `- 版本索引：\`${index.historyRoot}/index.json\``,
+    '',
+    '## 本次更新',
+    '',
+  ]
+  const addChangeLine = (label, items) => {
+    if (items.length === 0) {
+      lines.push(`- ${label}：无`)
+      return
+    }
+    const limit = 30
+    const shown = items.slice(0, limit)
+      .map(item => `\`${String(item).replace(/`/g, '\\`')}\``)
+      .join('、')
+    lines.push(`- ${label}（${items.length}）：${shown}${items.length > limit ? ` 等 ${items.length} 个文件` : ''}`)
+  }
+  addChangeLine('新增', latest.added)
+  addChangeLine('修改', latest.modified)
+  addChangeLine('删除', latest.deleted)
+  lines.push('', '## 历史版本', '')
+  for (const version of [...index.versions].reverse()) {
+    const link = pathPosix.relative(pathPosix.dirname(docPath), version.snapshot) || '.'
+    lines.push(
+      `- [\`${version.id}\`](${link}/) · ${version.createdAt} · 新增 ${version.added.length} / 修改 ${version.modified.length} / 删除 ${version.deleted.length} · ${version.fileCount} 个文件 · 会话 \`${version.sessionId}\` · \`${version.transport}\``,
+    )
+  }
+  lines.push('')
+  return lines.join('\n')
+}
+
+/**
+ * Compare local asset files with the remote tree and build one immutable
+ * version snapshot plus an update description for every asset that changed
+ * (or has no history yet). Returns blob writes and deletions to apply through
+ * either the GitHub API or the Git fallback working tree.
+ */
+async function planAssetUpdates(localAssets, remoteMap, {
+  sessionId,
+  transport,
+  now = Date.now(),
+  readHistory = async () => null,
+}) {
+  const upserts = new Map()
+  const deletions = new Set()
+  const changedNames = []
+  const includedNames = []
+  const versions = []
+  let assetFilesChanged = 0
+
+  const addUpsert = (path, content) => {
+    const data = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8')
+    const existing = remoteMap.get(path)
+    if (existing && existing.type === 'blob' && existing.sha === gitBlobSha(data)) return
+    upserts.set(path, data)
+  }
+
+  for (const asset of localAssets) {
+    if (!asset.present || asset.ignored) continue
+    includedNames.push(asset.name)
+    const files = asset.files instanceof Map ? asset.files : new Map()
+    const historyRoot = assetHistoryBase(asset)
+    const indexPath = `${historyRoot}/index.json`
+    const indexEntry = remoteMap.get(indexPath)
+    let previousIndex = null
+    if (indexEntry && indexEntry.type === 'blob') {
+      try {
+        const raw = await readHistory(indexPath, indexEntry.sha)
+        previousIndex = normalizeHistoryIndex(raw, historyRoot)
+      } catch {
+        previousIndex = null
+      }
+    }
+    const previousMetadataPath = previousIndex?.metadataPath ?? null
+    const diff = diffAssetFiles(asset, files, remoteMap, previousMetadataPath)
+    const diffCount = diff.added.length + diff.modified.length + diff.deleted.length
+    const hasHistory = previousIndex !== null
+    if (hasHistory && diffCount === 0) continue
+    if (!hasHistory && files.size === 0 && diffCount === 0) continue
+
+    const docPath = chooseUpdateDocPath(asset, files)
+    for (const relativePath of [...diff.added, ...diff.modified]) {
+      const fullPath = assetFullPath(asset, relativePath)
+      const content = files.get(fullPath)
+      if (content !== undefined) addUpsert(fullPath, content)
+    }
+    const previousVersions = previousIndex?.versions ?? []
+    const sequence = previousVersions.reduce((maximum, version) => Math.max(maximum, version.sequence), 0) + 1
+    const id = `v${String(sequence).padStart(4, '0')}-${compactUtc(now)}`
+    const snapshotRoot = `${historyRoot}/${id}`
+    const createdAt = new Date(now).toISOString()
+    let added = diff.added
+    let modified = diff.modified
+    let deleted = diff.deleted
+    if (!hasHistory && diffCount === 0) {
+      added = [...files.keys()].map(path => assetRelativePath(asset, path)).sort()
+      modified = []
+      deleted = []
+    }
+    const versionEntry = {
+      id,
+      sequence,
+      createdAt,
+      sessionId,
+      transport,
+      fileCount: files.size,
+      added,
+      modified,
+      deleted,
+      snapshot: snapshotRoot,
+    }
+    const index = {
+      schemaVersion: 1,
+      asset: { kind: asset.kind, name: asset.name, path: asset.remotePath },
+      historyRoot,
+      metadataPath: docPath,
+      latestVersion: id,
+      versions: [...previousVersions, versionEntry],
+    }
+    const snapshotDocPath = `${snapshotRoot}/UPDATE.md`
+    addUpsert(snapshotDocPath, renderUpdateDoc(index, asset, snapshotDocPath))
+    for (const [fullPath, content] of files) {
+      addUpsert(`${snapshotRoot}/files/${assetRelativePath(asset, fullPath)}`, content)
+    }
+    addUpsert(docPath, renderUpdateDoc(index, asset, docPath))
+    addUpsert(indexPath, `${JSON.stringify(index, null, 2)}\n`)
+
+    for (const relativePath of diff.deleted) deletions.add(assetFullPath(asset, relativePath))
+    if (previousMetadataPath && previousMetadataPath !== docPath && remoteMap.has(previousMetadataPath)) {
+      deletions.add(previousMetadataPath)
+    }
+    assetFilesChanged += diffCount
+    if (!changedNames.includes(asset.name)) changedNames.push(asset.name)
+    versions.push({ name: asset.name, version: id, snapshot: snapshotRoot })
+  }
+
+  for (const path of [...deletions]) {
+    if (upserts.has(path)) deletions.delete(path)
+  }
+  return {
+    upserts: [...upserts].map(([path, content]) => ({ path, content })),
+    deletions: [...deletions],
     changedNames,
     includedNames: [...new Set(includedNames)],
+    versions,
+    changedFiles: upserts.size + deletions.size,
+    assetFilesChanged,
   }
 }
 
@@ -1124,7 +1395,7 @@ async function resolveGitHubApiAuth() {
  * compared by Git blob SHA, so unchanged files are never uploaded; text files
  * can be inlined in the new tree, while binary files use regular blobs.
  */
-async function syncAssetsViaApi(assets, { owner, repo, branch, token, sessionId }) {
+async function syncAssetsViaApi(assets, { owner, repo, branch, token, sessionId, now = Date.now() }) {
   const base = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`
   const encodedBranch = branch.split('/').map(encodeURIComponent).join('/')
   const refPath = `heads/${encodedBranch}`
@@ -1134,6 +1405,15 @@ async function syncAssetsViaApi(assets, { owner, repo, branch, token, sessionId 
     const collected = await collectAssetFiles(asset)
     localAssets.push({ ...asset, ...collected })
     skipped += collected.skipped
+  }
+  const blobCache = new Map()
+  const uploadedBlobs = new Map()
+  const readHistory = async (_path, sha) => {
+    if (blobCache.has(sha)) return blobCache.get(sha)
+    const blob = await githubApi(token, 'GET', `${base}/git/blobs/${sha}`)
+    const raw = Buffer.from(blob.content ?? '', blob.encoding === 'base64' ? 'base64' : 'utf8')
+    blobCache.set(sha, raw)
+    return raw
   }
 
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -1145,15 +1425,28 @@ async function syncAssetsViaApi(assets, { owner, repo, branch, token, sessionId 
     if (tree.truncated) {
       throw new GitHubApiError(0, 'Repository tree is too large for incremental API sync.', 'GET', `${base}/git/trees/${treeSha}`)
     }
-    const plan = planApiChanges(localAssets, tree.tree ?? [])
+    const remoteMap = new Map()
+    for (const entry of tree.tree ?? []) {
+      if (entry && typeof entry.path === 'string' && typeof entry.sha === 'string') {
+        remoteMap.set(entry.path, entry)
+      }
+    }
+    const plan = await planAssetUpdates(localAssets, remoteMap, {
+      sessionId,
+      transport: 'github-api',
+      now,
+      readHistory,
+    })
     if (plan.upserts.length === 0 && plan.deletions.length === 0) {
       return {
         kind: 'up_to_date',
         commit: headSha,
         transport: 'github-api',
         changedFiles: 0,
+        assetFilesChanged: 0,
         skipped,
         assets: plan.includedNames,
+        versions: [],
       }
     }
 
@@ -1167,11 +1460,17 @@ async function syncAssetsViaApi(assets, { owner, repo, branch, token, sessionId 
           content: change.content.toString('utf8'),
         })
       } else {
-        const blob = await githubApi(token, 'POST', `${base}/git/blobs`, {
-          content: change.content.toString('base64'),
-          encoding: 'base64',
-        })
-        entries.push({ path: change.path, mode: '100644', type: 'blob', sha: blob.sha })
+        const sha = gitBlobSha(change.content)
+        let blobSha = uploadedBlobs.get(sha)
+        if (!blobSha) {
+          const blob = await githubApi(token, 'POST', `${base}/git/blobs`, {
+            content: change.content.toString('base64'),
+            encoding: 'base64',
+          })
+          blobSha = blob.sha
+          uploadedBlobs.set(sha, blobSha)
+        }
+        entries.push({ path: change.path, mode: '100644', type: 'blob', sha: blobSha })
       }
     }
     for (const path of plan.deletions) {
@@ -1185,11 +1484,16 @@ async function syncAssetsViaApi(assets, { owner, repo, branch, token, sessionId 
     const names = plan.changedNames
     const shownNames = names.slice(0, 8).join(', ')
     const more = names.length > 8 ? `, +${names.length - 8} more` : ''
+    const versionNames = plan.versions.slice(0, 8)
+      .map(version => `${version.name}=${version.version}`)
+      .join(', ')
+    const moreVersions = plan.versions.length > 8 ? `, +${plan.versions.length - 8} more` : ''
     const message = [
       'Sync assets from DSH session',
       '',
       `Session: ${sessionId}`,
       `Assets: ${shownNames || '(file changes only)'}${more}`,
+      versionNames ? `Versions: ${versionNames}${moreVersions}` : '',
       'Transport: github-api',
     ].join('\n')
     const newCommit = await githubApi(token, 'POST', `${base}/git/commits`, {
@@ -1212,15 +1516,17 @@ async function syncAssetsViaApi(assets, { owner, repo, branch, token, sessionId 
       kind: 'pushed',
       commit: newCommit.sha,
       transport: 'github-api',
-      changedFiles: plan.upserts.length + plan.deletions.length,
+      changedFiles: plan.changedFiles,
+      assetFilesChanged: plan.assetFilesChanged,
       skipped,
       assets: names,
+      versions: plan.versions,
     }
   }
   throw new Error('GitHub API upload could not update the branch after a concurrent change.')
 }
 
-async function uploadAssetsWithFallback(assets, { repoUrl, branch, repoDir, sessionId, warn = () => {} }) {
+async function uploadAssetsWithFallback(assets, { repoUrl, branch, repoDir, sessionId, warn = () => {}, now = Date.now() }) {
   const repoInfo = repoWebInfo(repoUrl)
   let apiError
   if (repoInfo) {
@@ -1238,6 +1544,7 @@ async function uploadAssetsWithFallback(assets, { repoUrl, branch, repoDir, sess
           branch,
           token: auth.token,
           sessionId,
+          now,
         })
       } catch (error) {
         apiError = error
@@ -1246,7 +1553,7 @@ async function uploadAssetsWithFallback(assets, { repoUrl, branch, repoDir, sess
     }
   }
   try {
-    return await syncAssetsToGit(assets, { repoUrl, branch, repoDir, sessionId })
+    return await syncAssetsToGit(assets, { repoUrl, branch, repoDir, sessionId, now })
   } catch (error) {
     if (apiError) {
       throw new Error(sanitizeGitOutput(
@@ -1817,17 +2124,24 @@ export function apply(ctx) {
 
 export const __internals = {
   GitHubApiError,
+  assetHistoryBase,
+  assetRelativePath,
   canInlineTreeText,
+  chooseUpdateDocPath,
   classifyTouchedPath,
   collectAssetFiles,
   copyAssetToRepo,
   defaultEnv,
+  diffAssetFiles,
   discoverAssets,
   fileToolPathsFromCall,
   fileToolPathsFromHistory,
   gitBlobSha,
   githubApi,
-  planApiChanges,
+  normalizeHistoryIndex,
+  planAssetUpdates,
+  readGitTreeMap,
+  renderUpdateDoc,
   isPluginManifest,
   isValidBranchName,
   isValidGitHubRepoUrl,

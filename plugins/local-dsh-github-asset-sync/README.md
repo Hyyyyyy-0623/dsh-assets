@@ -1,12 +1,13 @@
 # GitHub 资产同步
 
-把当前 DeepSeek Harness 会话中生成或优化过的 **skill**、**本地 DSH 插件**自动上传到自己的 GitHub 仓库。开关位于输入框下方，按会话保存，默认关闭。
+把当前 DeepSeek Harness 会话中生成或优化过的 **skill**、**本地 DSH 插件**自动上传到自己的 GitHub 仓库；每次更新都会写入中文更新说明，并把完整版本快照保存在线上仓库。开关位于输入框下方，按会话保存，默认关闭。
 
 默认目标仓库：`https://github.com/Hyyyyyy-0623/dsh-assets`（建立时为私有；可见性由 GitHub 仓库设置决定）。仓库中的目录约定：
 
 ```text
 skills/<skill-name>/...
 plugins/<package-name>/...
+history/<skills|plugins>/<asset>/...
 ```
 
 `<package-name>` 会把 `@scope/` 变成 `scope-`，例如 `@local/dsh-github-asset-sync` 存放在 `plugins/local-dsh-github-asset-sync/`。
@@ -33,15 +34,30 @@ plugins/<package-name>/...
 ## 上传路径：GitHub API 增量上传，Git 回退
 
 1. **凭据探测（不弹窗、不保存 token）**：如果环境里有 `GH_TOKEN` 或 `GITHUB_TOKEN`，优先使用它；否则调用已登录的 GitHub CLI：`gh auth token`。`gh` 不在 `PATH` 时，Windows 还会检查 `%ProgramFiles%\GitHub CLI\gh.exe`、`%ProgramFiles(x86)%\GitHub CLI\gh.exe`、`%LOCALAPPDATA%\GitHub CLI\gh.exe` 等常见安装位置，也支持 `GH_PATH` 环境变量；其他平台检查 `/opt/homebrew/bin/gh`、`/usr/local/bin/gh`、`/usr/bin/gh`、`/snap/bin/gh`。
-2. **GitHub API 快速路径**：拿到凭据后调用 GitHub Git Data API。读取远端分支最新提交的 tree，按 Git blob SHA 比较本地资产中的文件：内容未变的文件完全不发送；变化或新增的文本文件（≤1 MiB 的 UTF-8）在新建 tree 时内联，二进制文件按需创建 blob；资产目录里已删除的文件用 `sha: null` 从 `base_tree` 删除。随后创建一个 commit 并更新分支引用。**不创建本地暂存克隆、不做 fetch / checkout / reset / 全量复制。** 如更新分支引用时远端被推进（HTTP 409/422），会重新读取最新树并重试一次。
+2. **GitHub API 快速路径**：拿到凭据后调用 GitHub Git Data API。读取远端分支最新提交的 tree，按 Git blob SHA 比较本地资产中的文件：未变化的内容不重复上传；变化或新增的文本文件（≤1 MiB 的 UTF-8）在新建 tree 时内联，二进制文件按需创建 blob（同内容的多个路径复用同一个 blob）；资产目录里已删除的文件用 `sha: null` 从 `base_tree` 删除。随后创建一个 commit 并更新分支引用。**不创建本地暂存克隆、不做 fetch / checkout / reset。** 如更新分支引用时远端被推进（HTTP 409/422），会重新读取最新树并重试一次，重试会复用已上传的 blob。
 3. **Git 回退路径**：没有可用凭据、目标分支尚不存在、API 报错 / 限流 / 仓库过大，或分支保护使 API 无法更新引用时，自动回退到原有 `git clone/checkout/reset → 复制 → commit → push` 流程。回退使用本机 Git 凭据管理器；非快进推送仍会尝试一次 `pull --rebase` 后重推。
 4. **可观测**：状态接口 / `github_asset_sync` 的 `status` 会给出 `Last upload path`；界面「详情」会显示「上传通道：GitHub API · 仅变更文件」或「Git · 本地暂存克隆回退」。提交信息中带 `Transport: github-api` 或 `Transport: git`。
 
 限制：API 路径需要凭据有 `repo` 范围（`gh` 登录示例中的默认范围包含它）。目标分支不存在时 API 路径会失败并回退 Git，由 Git 创建分支；若仓库开启了禁止直推的分支保护，两种路径都需要走 PR，不会绕过保护。遇到无效的 `GH_TOKEN` 时不会自动改用其他 token，而是尝试 Git 回退（其凭据可能同样受该环境变量影响）。
 
+## 版本历史与更新说明
+
+每次资产发生变化（或该资产第一次纳入版本管理）时，同步会在**同一个 commit** 中写入：
+
+1. **资产目录里的中文更新说明**：
+   - 目录资产：`plugins/<name>/UPDATE.md` 或 `skills/<name>/UPDATE.md`
+   - 单文件 skill：`skills/<name>.UPDATE.md`
+   - 如果资产本身已经有同名文件，会保留它，依次改用 `UPDATE.dsh.md`、`UPDATE.sync.md`、`UPDATE.auto.md`。
+   - 文件由插件自动生成，包含当前版本、最近更新时间、同步会话、上传通道、本次新增 / 修改 / 删除的文件清单，以及全部历史版本链接。
+2. **版本索引**：`history/<skills|plugins>/<asset>/index.json`，记录所有版本的 id、递增序号、UTC 时间、同步会话、上传通道、变更文件列表与文件数。
+3. **不可变快照**：`history/<skills|plugins>/<asset>/<versionId>/files/...` 保存该版本的全部资产文件，`.../UPDATE.md` 保存该版本当时的更新说明。`versionId` 形如 `v0001-20261223T160000Z`（每个资产独立递增序号 + UTC 时间）。
+4. 主目录 `plugins/...` / `skills/...` 始终是最新版本；`history/` 不会被后续同步删除或裁剪，所以所有版本都保留在线上仓库，Git 提交历史也会继续保留。每版本会完整复制一份资产文件，线上仓库体积会随版本数增长。
+5. 已有资产第一次参与同步时，即使资产文件没变，也会自动补建 `v0001` 基线；1.2.0 之前的历史仍可在 Git 提交历史中查看。新资产第一次同步直接创建 `v0001`。
+6. 更新说明、版本索引和快照文件也经过与资产文件相同的跳过与安全过滤规则；不会进入快照的文件也不会出现在更新说明的清单中。详情中的「变更文件」统计该提交新增 / 修改 / 删除的全部路径（包括更新说明和历史快照）。
+
 ## 跳过与安全边界
 
-- 不读取或保存 GitHub token；推送调用本机 `git`，沿用用户的 Git 凭据管理器（Git Credential Manager / VS Code 登录 GitHub 后写入系统凭据库的账号）。如果 `git push` 报认证错误，请先在终端确认该账号可推送目标仓库。
+- 不读取或保存 GitHub token；GitHub API 路径使用已有的 `GH_TOKEN` / `GITHUB_TOKEN` 或已登录的 `gh`，Git 回退调用本机 `git` 和 Git 凭据管理器（Git Credential Manager / VS Code 登录 GitHub 后写入系统凭据库的账号）。如果 `git push` 报认证错误，请先在终端确认该账号可推送目标仓库。
 - 跳过 `.git`、`node_modules`、`__pycache__`、`.venv`、`venv`、符号链接，以及超过 20 MiB 的单个文件；单个资产超过 5000 个文件时整个资产跳过并计入跳过数量，不会上传半截内容。
 - 跳过常见凭据文件名：`.env` 及其变体、`*.pem`、`*.key`、`*.p12`、`*.pfx`、`*.keystore`、`id_rsa*`、`id_ed25519*`、`credentials*`、`secrets*`、`.npmrc`、`.netrc`、`.pypirc`。`.env.example` / `.env.sample` / `.env.template` 保留。
 - 对 2 MiB 以内的文本内容检查高置信度凭据特征（私钥块、GitHub token 前缀、AWS access key）；命中时跳过该文件并计入跳过数量。2–20 MiB 的文件仍可能包含未被扫描的敏感内容，请只同步自己确认安全的资产。
@@ -83,4 +99,4 @@ node --check client.js
 node tests/host.test.mjs
 ```
 
-`tests/host.test.mjs` 覆盖资产路径识别、仅按显式会话命中发现资产、敏感 / 依赖文件跳过、本地 bare Git 仓库的「首次推送 → 已是最新 → 优化后再推送」流程，以及模拟 GitHub API 的增量上传、二进制 blob、文件删除、非快进重试和无变化短路。
+`tests/host.test.mjs` 覆盖资产路径识别、仅按显式会话命中发现资产、敏感 / 依赖文件跳过、本地 bare Git 仓库的「首次推送 → 已是最新 → 优化后再推送（v0002）」流程、模拟 GitHub API 的增量上传 / 二进制 blob / 文件删除 / 非快进重试 / 历史快照追加，以及单文件 skill 和 `UPDATE.md` 名称冲突。

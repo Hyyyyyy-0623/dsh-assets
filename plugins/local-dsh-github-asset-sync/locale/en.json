@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "GitHub asset sync",
-    "description": "Adds a per-session switch below the composer that uploads skills and local DSH plugins created or updated in the current session to a GitHub repository. It starts off; turning it on checks this session first, then syncs after each completed turn. Uploads prefer the GitHub API using gh auth or GH_TOKEN and send only changed files, falling back to local Git credentials when needed. Open Details for the destination, upload path, errors, and skipped counts. The default destination is Hyyyyyy-0623/dsh-assets; see the plugin guide for limits."
+    "description": "Adds a per-session switch below the composer that uploads skills and local DSH plugins created or updated in the current session to a GitHub repository. It starts off; turning it on checks this session first, then syncs after each completed turn. Uploads prefer the GitHub API using gh auth or GH_TOKEN and send only changed files, falling back to local Git credentials when needed. Every update adds a Chinese UPDATE.md, appends a version index, and stores a full snapshot under history/ so all versions stay available in the repository. Open Details for the destination, upload path, errors, and skipped counts."
   }
 }
