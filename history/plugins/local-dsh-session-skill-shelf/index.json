@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "asset": {
+    "kind": "plugin",
+    "name": "@local/dsh-session-skill-shelf",
+    "path": "plugins/local-dsh-session-skill-shelf"
+  },
+  "historyRoot": "history/plugins/local-dsh-session-skill-shelf",
+  "metadataPath": "plugins/local-dsh-session-skill-shelf/UPDATE.md",
+  "latestVersion": "v0001-20261223T122108Z",
+  "versions": [
+    {
+      "id": "v0001-20261223T122108Z",
+      "sequence": 1,
+      "createdAt": "2026-12-23T12:21:08.694Z",
+      "sessionId": "history-backfill",
+      "transport": "github-api",
+      "fileCount": 12,
+      "added": [
+        ".gitattributes",
+        ".gitignore",
+        "README.md",
+        "client.js",
+        "cordis.patch.yml",
+        "icon.svg",
+        "index.js",
+        "locale/en.json",
+        "locale/zh.json",
+        "package.json",
+        "tests/client-shape.mjs",
+        "tests/host.mjs"
+      ],
+      "modified": [],
+      "deleted": [],
+      "snapshot": "history/plugins/local-dsh-session-skill-shelf/v0001-20261223T122108Z"
+    }
+  ]
+}
