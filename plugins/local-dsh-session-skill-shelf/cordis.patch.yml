@@ -1,0 +1,3 @@
+- insert:
+    - id: session-skill-shelf
+      name: '@local/dsh-session-skill-shelf'

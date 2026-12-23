@@ -1,0 +1,274 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const home = await mkdtemp(join(tmpdir(), 'skill-hub-check-'))
+process.env.DSH_HOME = home
+
+const { apply } = await import('../index.js')
+const GLOBAL_CHANNEL = '/dsh-skill-hub-global'
+const SESSION_CHANNEL = '/dsh-session-skill-shelf'
+const OWNER = { principal: { kind: 'owner' } }
+const GUEST = { principal: { kind: 'guest' } }
+const signal = new AbortController().signal
+
+function summary(name, description) {
+  return {
+    name,
+    description,
+    source: 'bundled',
+    provider: 'fake',
+    invocation: { modelInvocable: true, userInvocable: true },
+  }
+}
+
+class FakeSkills {
+  constructor() {
+    this.entries = [summary('alpha', 'Alpha description'), summary('beta', 'Beta description')]
+    this.flags = []
+  }
+
+  async snapshot(options = {}) {
+    this.flags.push(options)
+    return {
+      skills: this.entries.map(entry => ({ ...entry, invocation: { ...entry.invocation } })),
+      complete: true,
+    }
+  }
+
+  async list(options = {}) {
+    return (await this.snapshot(options)).skills
+  }
+
+  async get(name) {
+    const found = this.entries.find(entry => entry.name === name)
+    return found === undefined
+      ? undefined
+      : { ...found, invocation: { ...found.invocation }, content: 'body' }
+  }
+}
+
+function createEventBus() {
+  const listeners = new Map()
+  return {
+    on(event, listener) {
+      const group = listeners.get(event) ?? new Set()
+      group.add(listener)
+      listeners.set(event, group)
+      return () => { group.delete(listener) }
+    },
+    emit(event, ...args) {
+      for (const listener of [...(listeners.get(event) ?? [])]) listener(...args)
+    },
+  }
+}
+
+const bus = createEventBus()
+
+function createContext(skills) {
+  const handlers = new Map()
+  const offs = []
+  const cleanups = []
+  const logs = []
+  const sessionCalls = []
+
+  const ctx = {
+    skills,
+    logger: { warn: message => logs.push(String(message)) },
+    on(event, listener) {
+      const off = bus.on(event, listener)
+      offs.push(off)
+      return off
+    },
+    emit: bus.emit,
+    effect(callback) {
+      const result = callback()
+      if (typeof result === 'function') cleanups.push(result)
+      return () => {}
+    },
+    connection: {
+      rpc: {
+        handle(channel, handler) {
+          handlers.set(channel, handler)
+          return () => { handlers.delete(channel) }
+        },
+      },
+    },
+    sessionSkillCatalog: {
+      async list(request, requestSignal) {
+        sessionCalls.push({ request, hasSignal: requestSignal !== undefined })
+        const snapshot = await skills.snapshot({ signal: requestSignal })
+        return {
+          skills: snapshot.skills.map(skill => ({
+            name: skill.name,
+            description: skill.description,
+            modelInvocable: skill.invocation.modelInvocable,
+          })),
+        }
+      },
+    },
+  }
+
+  apply(ctx)
+  assert.equal(typeof handlers.get(GLOBAL_CHANNEL), 'function')
+  assert.equal(typeof handlers.get(SESSION_CHANNEL), 'function')
+
+  return {
+    callGlobal(endpoint, payload, caller = OWNER, requestSignal = signal) {
+      return handlers.get(GLOBAL_CHANNEL)(endpoint, payload, requestSignal, caller)
+    },
+    callSession(payload, caller = OWNER, requestSignal = signal) {
+      return handlers.get(SESSION_CHANNEL)('list', payload, requestSignal, caller)
+    },
+    logs,
+    sessionCalls,
+    async dispose() {
+      for (let index = cleanups.length - 1; index >= 0; index -= 1) await cleanups[index]()
+      for (const off of offs.splice(0)) off()
+    },
+  }
+}
+
+const skills = new FakeSkills()
+const first = createContext(skills)
+
+let result = await first.callGlobal('read', {})
+assert.equal(result.ok, true)
+assert.equal(result.value.complete, true)
+assert.deepEqual(result.value.skills.map(skill => skill.name), ['alpha', 'beta'])
+assert.deepEqual(result.value.skills.map(skill => skill.enabled), [true, true])
+const originalRevision = result.value.revision
+
+let sessionResult = await first.callSession({ sessionId: 'session-a' })
+assert.equal(sessionResult.ok, true)
+assert.deepEqual(sessionResult.value.skills.map(skill => skill.name), ['alpha', 'beta'])
+assert.equal(sessionResult.value.skills[0].description, 'Alpha description')
+
+// Both views share one revision and one change wake-up from the enable gate.
+const waitingGlobal = first.callGlobal('read', { since: originalRevision })
+const waitingSession = first.callSession({ sessionId: 'session-a', since: originalRevision })
+const setting = await first.callGlobal('set', { name: 'alpha', enabled: false })
+assert.equal(setting.ok, true)
+assert.deepEqual(setting.value, { name: 'alpha', enabled: false })
+assert.equal(await skills.get('alpha'), undefined)
+assert.equal((await skills.get('beta')).name, 'beta')
+assert.deepEqual((await skills.list()).map(skill => skill.name), ['beta'])
+assert.deepEqual((await skills.snapshot()).skills.map(skill => skill.name), ['beta'])
+
+result = await waitingGlobal
+assert.equal(result.ok, true)
+assert.ok(result.value.revision > originalRevision)
+assert.equal(result.value.skills.find(skill => skill.name === 'alpha').enabled, false)
+assert.equal(result.value.skills.find(skill => skill.name === 'beta').enabled, true)
+
+sessionResult = await waitingSession
+assert.equal(sessionResult.ok, true)
+assert.deepEqual(sessionResult.value.skills.map(skill => skill.name), ['beta'])
+
+result = await first.callGlobal('read', {})
+assert.equal(result.ok, true)
+assert.deepEqual(result.value.skills.map(skill => skill.name), ['alpha', 'beta'])
+assert.equal(result.value.skills.find(skill => skill.name === 'alpha').enabled, false)
+
+const stateFile = join(
+  home,
+  'data',
+  'dsh-local-view-686f02c5-827f-428a-b5cb-c3034800b053',
+  'disabled-skills.json',
+)
+assert.deepEqual(JSON.parse(await readFile(stateFile, 'utf8')), { version: 1, disabled: ['alpha'] })
+
+assert.equal((await first.callGlobal('read', {}, GUEST)).error.code, 'available-skills/forbidden')
+assert.equal((await first.callGlobal('set', { name: 'alpha', enabled: true }, GUEST)).error.code, 'available-skills/forbidden')
+assert.equal((await first.callGlobal('set', { name: 'missing', enabled: false })).error.code, 'available-skills/not-found')
+assert.equal((await first.callGlobal('set', { name: 'Bad Name', enabled: false })).error.code, 'available-skills/bad-request')
+assert.equal((await first.callGlobal('unknown', {})).error.code, 'available-skills/not-found')
+assert.equal((await first.callSession({ sessionId: '' })).error.code, 'session-skill-shelf/bad-request')
+assert.equal((await first.callSession({ sessionId: 'session-a' }, GUEST)).error.code, 'session-skill-shelf/forbidden')
+
+await first.dispose()
+assert.equal(Object.hasOwn(skills, 'snapshot'), false)
+assert.equal(Object.hasOwn(skills, 'get'), false)
+assert.deepEqual((await skills.snapshot()).skills.map(skill => skill.name), ['alpha', 'beta'])
+assert.equal((await skills.get('alpha')).name, 'alpha')
+
+const second = createContext(skills)
+result = await second.callGlobal('read', {})
+assert.equal(result.value.skills.find(skill => skill.name === 'alpha').enabled, false)
+assert.deepEqual((await skills.snapshot()).skills.map(skill => skill.name), ['beta'])
+
+// A second copy joining the gate must not remove the filter when the first unloads.
+const third = createContext(skills)
+await second.dispose()
+assert.deepEqual((await skills.snapshot()).skills.map(skill => skill.name), ['beta'])
+result = await third.callGlobal('set', { name: 'alpha', enabled: true })
+assert.equal(result.ok, true)
+assert.deepEqual((await skills.snapshot()).skills.map(skill => skill.name), ['alpha', 'beta'])
+sessionResult = await third.callSession({ sessionId: 'session-a' })
+assert.deepEqual(sessionResult.value.skills.map(skill => skill.name), ['alpha', 'beta'])
+assert.deepEqual(JSON.parse(await readFile(stateFile, 'utf8')), { version: 1, disabled: [] })
+await third.dispose()
+assert.equal(Object.hasOwn(skills, 'snapshot'), false)
+assert(third.logs.every(line => !line.includes('failed')))
+
+// A mutation through another mounted instance wakes this instance's readers.
+const sharedSkills = new FakeSkills()
+const alphaInstance = createContext(sharedSkills)
+const betaInstance = createContext(sharedSkills)
+let alphaResult = await alphaInstance.callGlobal('read', {})
+const alphaRevision = alphaResult.value.revision
+const waitingAlpha = alphaInstance.callGlobal('read', { since: alphaRevision })
+const waitingAlphaSession = alphaInstance.callSession({ sessionId: 'session-a', since: alphaRevision })
+let betaResult = await betaInstance.callGlobal('set', { name: 'alpha', enabled: false })
+assert.equal(betaResult.ok, true)
+alphaResult = await waitingAlpha
+assert.equal(alphaResult.ok, true)
+assert.ok(alphaResult.value.revision > alphaRevision)
+assert.equal(alphaResult.value.skills.find(skill => skill.name === 'alpha').enabled, false)
+sessionResult = await waitingAlphaSession
+assert.deepEqual(sessionResult.value.skills.map(skill => skill.name), ['beta'])
+
+// A throwing observer must not turn an already-committed toggle into a failure.
+let observerCalls = 0
+const offThrowingObserver = bus.on('plugin-manager/changed', () => {
+  observerCalls += 1
+  throw new Error('observer failure')
+})
+betaResult = await betaInstance.callGlobal('set', { name: 'beta', enabled: false })
+assert.equal(betaResult.ok, true)
+assert.equal(observerCalls, 1)
+offThrowingObserver()
+assert.ok(betaInstance.logs.some(line => line.includes('plugin-manager/changed notification failed')))
+
+// Aborting a pending long-poll returns the explicit aborted result.
+alphaResult = await alphaInstance.callGlobal('read', {})
+const abortController = new AbortController()
+const abortedRead = alphaInstance.callGlobal(
+  'read',
+  { since: alphaResult.value.revision },
+  OWNER,
+  abortController.signal,
+)
+await Promise.resolve()
+abortController.abort()
+const abortResult = await abortedRead
+assert.equal(abortResult.ok, false)
+assert.equal(abortResult.error.code, 'available-skills/aborted')
+
+// Concurrent toggles are serialized without losing either change.
+const [enableAlpha, enableBeta] = await Promise.all([
+  alphaInstance.callGlobal('set', { name: 'alpha', enabled: true }),
+  betaInstance.callGlobal('set', { name: 'beta', enabled: true }),
+])
+assert.equal(enableAlpha.ok, true)
+assert.equal(enableBeta.ok, true)
+assert.deepEqual(JSON.parse(await readFile(stateFile, 'utf8')), { version: 1, disabled: [] })
+alphaResult = await alphaInstance.callGlobal('read', {})
+assert.deepEqual(alphaResult.value.skills.map(skill => skill.enabled), [true, true])
+await alphaInstance.dispose()
+await betaInstance.dispose()
+assert.equal(Object.hasOwn(sharedSkills, 'snapshot'), false)
+
+await rm(home, { recursive: true, force: true })
+console.log('host tests: gate, shared invalidation, resilient toggles, abort, concurrency and cleanup OK')
