@@ -70,7 +70,7 @@ plugins/<package-name>/...
 - Host 半在 `index.js`：发现资产、跟踪会话、管理按会话开关、持久化状态、探测 GitHub CLI 登录、执行 GitHub API 增量上传或 Git 回退，并提供 Host RPC 与 `github_asset_sync` 工具。Client 半在 `client.js`：在 `conversation.composer.dock` 注册开关、状态行和用 `useDocumentPortal()` 挂载的「详情」对话框，样式只使用 DSH 主题 token。
 - Git 回退使用插件私有目录 `~/.dsh/data/dsh-github-asset-sync/repo` 作为提交暂存克隆。每次推送前重置到 `origin/<branch>`，然后整目录覆盖资产、`git add -A`、提交并推送。并发同步按单一队列串行执行；非快进推送会尝试一次 `pull --rebase` 后重推。走 GitHub API 时不会创建或使用这个克隆。
 - 只在会话顶层 turn 结束时触发；子 Agent 会话不拥有独立开关。手动关闭不会中止已经启动的 `git push`。首次开启会读取本会话已有的 `workspace/changes` 摘要与文件工具历史；内容相同的文件不会产生新提交。
-- 状态文件、暂存克隆和 Git 操作依赖 Host 进程及其本机 `git` 可执行文件。如果 Git 凭据管理器需要交互同意而后台进程无法弹出窗口，请先在终端完成一次 `git ls-remote <repo-url>` 或登录。
+- 状态文件和 GitHub API 上传依赖 Host 进程与网络；Git 回退另外依赖本机 `git` 可执行文件和凭据。如果 Git 凭据管理器需要交互同意而后台进程无法弹出窗口，请先在终端完成一次 `git ls-remote <repo-url>` 或登录。
 - 不负责创建 GitHub 仓库，也不绕过审批 / 权限；DSH 工具调用仍受当前会话权限策略约束。
 
 ## 验证
