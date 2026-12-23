@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Session skill shelf",
-    "description": "One plugin, two complementary skill views. The left-sidebar Available skills page shows the global catalog with sources, invocation modes, and a persistent enable switch for every skill; disabling a skill blocks model loading, the skill tool, and /name invocation. Both views support name sorting and a shared persistent pinned-skill list that keeps common choices at the top. The Skills entry beside a session title opens a session-scoped shelf that lists the manually invocable skills for that workspace and preset, with search, live refresh, and a manual-only badge. Clicking a skill sends /skill-name in the current conversation—with any plain-text composer draft or attachments—to start it right away."
+    "description": "One plugin, two complementary skill views. The left-sidebar Available skills page shows the global catalog with sources, invocation modes, and a persistent enable switch for every skill; disabling a skill blocks model loading, the skill tool, and /name invocation. Both views support name sorting, a shared persistent pinned-skill list that keeps common choices at the top, and shared purpose categories for filtering. The Skills entry beside a session title opens a session-scoped shelf that lists the manually invocable skills for that workspace and preset, with search, live refresh, and a manual-only badge. Clicking a skill sends /skill-name in the current conversation—with any plain-text composer draft or attachments—to start it right away."
   }
 }

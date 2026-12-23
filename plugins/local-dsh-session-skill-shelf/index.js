@@ -24,10 +24,12 @@ const LIST_ENDPOINT = 'list'
 const READ_ENDPOINT = 'read'
 const SET_ENDPOINT = 'set'
 const PIN_ENDPOINT = 'pin'
+const CATEGORY_ENDPOINT = 'category'
 const WAIT_MS = 12000
 const MAX_SESSION_ID_LENGTH = 512
 const STATE_VERSION = 1
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const CATEGORY_IDS = new Set(['video', 'image', 'document', 'development', 'research', 'other'])
 const RAW_SKILLS = Symbol.for('cordis.original')
 // Keep the pre-merge identity for two reasons: the persisted switch file
 // survives the merge, and an old and merged copy can share one ref-counted
@@ -66,6 +68,7 @@ const STATE_DIRECTORY = join(
 )
 const STATE_FILE = join(STATE_DIRECTORY, 'disabled-skills.json')
 const PIN_STATE_FILE = join(STATE_DIRECTORY, 'pinned-skills.json')
+const CATEGORY_STATE_FILE = join(STATE_DIRECTORY, 'skill-categories.json')
 
 function loadDisabledState(warn) {
   let text
@@ -154,6 +157,45 @@ async function writePinnedState(pinned) {
   await writeJsonState(PIN_STATE_FILE, {
     version: STATE_VERSION,
     pinned: [...pinned],
+  })
+}
+
+function loadCategoryState(warn) {
+  let text
+  try {
+    text = readFileSync(CATEGORY_STATE_FILE, 'utf8')
+  } catch (error) {
+    if (error && typeof error === 'object' && error.code === 'ENOENT') return {}
+    warn?.(`skill-hub: saved category state could not be read: ${errorMessage(error)}`)
+    return {}
+  }
+
+  try {
+    const parsed = JSON.parse(text)
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)
+      || parsed.version !== STATE_VERSION
+      || parsed.assignments === null || typeof parsed.assignments !== 'object'
+      || Array.isArray(parsed.assignments)) {
+      throw new Error('unexpected category state shape')
+    }
+    const assignments = {}
+    for (const [name, category] of Object.entries(parsed.assignments)) {
+      if (SKILL_NAME.test(name) && CATEGORY_IDS.has(category)) assignments[name] = category
+    }
+    return assignments
+  } catch (error) {
+    warn?.(`skill-hub: saved category state was ignored: ${errorMessage(error)}`)
+    return {}
+  }
+}
+
+async function writeCategoryState(assignments) {
+  const sorted = Object.fromEntries(
+    Object.entries(assignments).sort(([a], [b]) => a.localeCompare(b)),
+  )
+  await writeJsonState(CATEGORY_STATE_FILE, {
+    version: STATE_VERSION,
+    assignments: sorted,
   })
 }
 
@@ -301,8 +343,25 @@ function parsePinRequest(payload) {
   return { ok: true, name: payload.name, pinned: payload.pinned }
 }
 
+function parseCategoryRequest(payload) {
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { ok: false, message: 'Expected a JSON object payload.' }
+  }
+  const keys = Object.keys(payload)
+  if (keys.length !== 2 || !Object.hasOwn(payload, 'name') || !Object.hasOwn(payload, 'category')) {
+    return { ok: false, message: 'Expected exactly name and category.' }
+  }
+  if (typeof payload.name !== 'string' || !SKILL_NAME.test(payload.name)) {
+    return { ok: false, message: 'The name field must be a valid skill name.' }
+  }
+  if (payload.category !== null && !CATEGORY_IDS.has(payload.category)) {
+    return { ok: false, message: 'The category field must be a known category id or null.' }
+  }
+  return { ok: true, name: payload.name, category: payload.category }
+}
+
 /** Keep only summary fields for the session launcher; never expose paths or bodies. */
-function publicSessionSkills(skills) {
+function publicSessionSkills(skills, categories) {
   const list = Array.isArray(skills) ? skills : []
   const result = []
   for (const skill of list) {
@@ -313,13 +372,14 @@ function publicSessionSkills(skills) {
       description: typeof skill.description === 'string' ? skill.description : '',
       whenToUse: typeof skill.whenToUse === 'string' ? skill.whenToUse : '',
       modelInvocable: skill.modelInvocable === true,
+      category: categories[skill.name] ?? null,
     })
   }
   return result
 }
 
 /** Keep the display fields the global page and its enable switches need. */
-function publicGlobalSkills(skills, disabled) {
+function publicGlobalSkills(skills, disabled, categories) {
   const list = Array.isArray(skills) ? skills : []
   return list.map(skill => {
     const name = String(skill.name ?? '')
@@ -331,6 +391,7 @@ function publicGlobalSkills(skills, disabled) {
       modelInvocable: skill.invocation?.modelInvocable === true,
       userInvocable: skill.invocation?.userInvocable === true,
       enabled: !disabled.has(name),
+      category: categories[name] ?? null,
     }
   })
 }
@@ -345,6 +406,13 @@ export function apply(ctx) {
     gate.pinState = { names: loadPinnedState(warn), writeChain: Promise.resolve() }
   }
   const pinState = gate.pinState
+  if (gate.categoryState === undefined) {
+    gate.categoryState = {
+      assignments: loadCategoryState(warn),
+      writeChain: Promise.resolve(),
+    }
+  }
+  const categoryState = gate.categoryState
 
   let gateReleased = false
   ctx.effect(() => () => {
@@ -367,6 +435,15 @@ export function apply(ctx) {
   const invalidateCatalog = () => {
     revision += 1
     wakeAll()
+  }
+  if (!(gate.catalogInvalidators instanceof Set)) gate.catalogInvalidators = new Set()
+  const catalogInvalidators = gate.catalogInvalidators
+  ctx.effect(() => {
+    catalogInvalidators.add(invalidateCatalog)
+    return () => { catalogInvalidators.delete(invalidateCatalog) }
+  }, 'skill-hub: shared catalog invalidators')
+  const invalidateAllCatalogs = () => {
+    for (const invalidate of [...catalogInvalidators]) invalidate()
   }
 
   // The global registry, a Session's preset, and its workspace root all feed
@@ -404,7 +481,7 @@ export function apply(ctx) {
     const snapshot = await gate.rawSnapshot({ signal })
     return {
       complete: snapshot.complete === true,
-      skills: publicGlobalSkills(snapshot.skills, gate.disabled),
+      skills: publicGlobalSkills(snapshot.skills, gate.disabled, categoryState.assignments),
       pins: [...pinState.names],
     }
   }
@@ -484,18 +561,46 @@ export function apply(ctx) {
         ? [name, ...pinState.names.filter(item => item !== name)]
         : pinState.names.filter(item => item !== name)
       try {
-        await writePinnedState(next)
+      await writePinnedState(next)
       } catch (error) {
         warn(`skill-hub: saved pin state could not be written: ${errorMessage(error)}`)
         return failure('available-skills/persist-failed', 'The pin setting could not be saved.')
       }
       pinState.names = next
-      invalidateCatalog()
+      invalidateAllCatalogs()
       return { ok: true, value: { name, pinned, pins: [...pinState.names] } }
     }
 
     const queued = pinState.writeChain.then(operation, operation)
     pinState.writeChain = queued.then(() => undefined, () => undefined)
+    return queued
+  }
+
+  const setCategory = (name, category, signal) => {
+    const operation = async () => {
+      if (signal.aborted || disposed) {
+        return failure('available-skills/aborted', 'The skill change was cancelled.')
+      }
+      const current = categoryState.assignments[name] ?? null
+      if (current === category) {
+        return { ok: true, value: { name, category } }
+      }
+      const next = { ...categoryState.assignments }
+      if (category === null) delete next[name]
+      else next[name] = category
+      try {
+      await writeCategoryState(next)
+      } catch (error) {
+        warn(`skill-hub: saved category state could not be written: ${errorMessage(error)}`)
+        return failure('available-skills/persist-failed', 'The skill category could not be saved.')
+      }
+      categoryState.assignments = next
+      invalidateAllCatalogs()
+      return { ok: true, value: { name, category } }
+    }
+
+    const queued = categoryState.writeChain.then(operation, operation)
+    categoryState.writeChain = queued.then(() => undefined, () => undefined)
     return queued
   }
 
@@ -527,7 +632,7 @@ export function apply(ctx) {
         ok: true,
         value: {
           revision: startedAt,
-          skills: publicSessionSkills(value?.skills),
+          skills: publicSessionSkills(value?.skills, categoryState.assignments),
           pins: [...pinState.names],
         },
       }
@@ -564,6 +669,17 @@ export function apply(ctx) {
       } catch (error) {
         warn(`skill-hub: pin failed: ${errorMessage(error)}`)
         return failure('available-skills/pin-failed', 'The pin setting could not be changed.')
+      }
+    }
+
+    if (endpoint === CATEGORY_ENDPOINT) {
+      const request = parseCategoryRequest(payload)
+      if (!request.ok) return failure('available-skills/bad-request', request.message)
+      try {
+        return await setCategory(request.name, request.category, signal)
+      } catch (error) {
+        warn(`skill-hub: category failed: ${errorMessage(error)}`)
+        return failure('available-skills/category-failed', 'The skill category could not be changed.')
       }
     }
 

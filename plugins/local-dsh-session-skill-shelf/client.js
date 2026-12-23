@@ -17,6 +17,7 @@ window.__ModuleLoader__.load({
     const QUEUE_SETTLE_MS = 300
     const SORT_OPTIONS = ['default', 'name-asc', 'name-desc']
     const SORT_STORAGE_KEY = 'dsh-skill-hub.sort'
+    const CATEGORY_IDS = ['video', 'image', 'document', 'development', 'research', 'other']
 
     const ZH = {
       'header.label': '技能',
@@ -78,6 +79,22 @@ window.__ModuleLoader__.load({
       'pin.remove': '取消固定 {name}',
       'pin.error': '无法更新固定状态，请重试。',
       'pin.errorSave': '无法保存固定状态，请重试。',
+      'category.label': '用途分类',
+      'category.labelFor': '设置 {name} 的用途分类',
+      'category.filter': '按用途筛选 Skill',
+      'category.all': '全部',
+      'category.uncategorized': '未分类',
+      'category.video': '视频创作',
+      'category.image': '图像设计',
+      'category.document': '文档办公',
+      'category.development': '开发工具',
+      'category.research': '研究写作',
+      'category.other': '其他',
+      'category.error': '无法更新分类，请重试。',
+      'category.errorSave': '无法保存分类，请重试。',
+      'category.emptyTitle': '这个分类还没有 Skill',
+      'category.emptyBody': '选择其他分类，或在 Skill 的「用途分类」中指定它。',
+      'category.emptyClear': '查看全部',
     }
 
     const EN = {
@@ -140,6 +157,22 @@ window.__ModuleLoader__.load({
       'pin.remove': 'Unpin {name}',
       'pin.error': 'Could not update the pin. Try again.',
       'pin.errorSave': 'Could not save the pin. Try again.',
+      'category.label': 'Category',
+      'category.labelFor': 'Set the category for {name}',
+      'category.filter': 'Filter skills by category',
+      'category.all': 'All',
+      'category.uncategorized': 'Uncategorized',
+      'category.video': 'Video',
+      'category.image': 'Image design',
+      'category.document': 'Documents',
+      'category.development': 'Development',
+      'category.research': 'Research & writing',
+      'category.other': 'Other',
+      'category.error': 'Could not update the category. Try again.',
+      'category.errorSave': 'Could not save the category. Try again.',
+      'category.emptyTitle': 'No skills in this category',
+      'category.emptyBody': 'Choose another category, or set a skill’s category first.',
+      'category.emptyClear': 'Show all',
     }
 
     const GLOBAL_ZH = {
@@ -183,6 +216,22 @@ window.__ModuleLoader__.load({
       'pin.remove': '取消固定 {name}',
       'pin.error': '无法更新固定状态，请重试。',
       'pin.errorSave': '无法保存固定状态，请重试。',
+      'category.label': '用途分类',
+      'category.labelFor': '设置 {name} 的用途分类',
+      'category.filter': '按用途筛选 Skill',
+      'category.all': '全部',
+      'category.uncategorized': '未分类',
+      'category.video': '视频创作',
+      'category.image': '图像设计',
+      'category.document': '文档办公',
+      'category.development': '开发工具',
+      'category.research': '研究写作',
+      'category.other': '其他',
+      'category.error': '无法更新分类，请重试。',
+      'category.errorSave': '无法保存分类，请重试。',
+      'category.emptyTitle': '这个分类还没有 Skill',
+      'category.emptyBody': '选择其他分类，或在 Skill 的「用途分类」中指定它。',
+      'category.emptyClear': '查看全部',
       'skill.noDescription': '暂无用途说明',
       'source.bundled': '内置',
       'source.user-dsh': '用户 DSH 目录',
@@ -235,6 +284,22 @@ window.__ModuleLoader__.load({
       'pin.remove': 'Unpin {name}',
       'pin.error': 'Could not update the pin. Try again.',
       'pin.errorSave': 'Could not save the pin. Try again.',
+      'category.label': 'Category',
+      'category.labelFor': 'Set the category for {name}',
+      'category.filter': 'Filter skills by category',
+      'category.all': 'All',
+      'category.uncategorized': 'Uncategorized',
+      'category.video': 'Video',
+      'category.image': 'Image design',
+      'category.document': 'Documents',
+      'category.development': 'Development',
+      'category.research': 'Research & writing',
+      'category.other': 'Other',
+      'category.error': 'Could not update the category. Try again.',
+      'category.errorSave': 'Could not save the category. Try again.',
+      'category.emptyTitle': 'No skills in this category',
+      'category.emptyBody': 'Choose another category, or set a skill’s category first.',
+      'category.emptyClear': 'Show all',
       'skill.noDescription': 'No description provided.',
       'source.bundled': 'Bundled',
       'source.user-dsh': 'User DSH folder',
@@ -255,6 +320,86 @@ window.__ModuleLoader__.load({
       'project-dsh',
       'project-agents',
     ])
+
+    const CATEGORY_CSS = `
+.skhc-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 1px 1px 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+.skhc-filter::-webkit-scrollbar { display: none; }
+.skhc-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  margin: 0;
+  padding: 0 9px;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 24px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+.skhc-chip:hover {
+  border-color: var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+}
+.skhc-chip:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+.skhc-chip[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 32%, var(--dsw-alias-border-l1));
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, var(--dsw-alias-bg-layer-1));
+  color: var(--dsw-alias-brand-primary);
+}
+.skhc-chip-count {
+  color: inherit;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.62;
+}
+.skhc-select {
+  max-width: 100%;
+  height: 28px;
+  margin: 0;
+  padding: 0 6px;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 18px;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+.skhc-select:hover:not(:disabled) {
+  border-color: var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-primary);
+}
+.skhc-select:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+.skhc-select:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+`
 
     const CSS = `
 .sks-root {
@@ -590,17 +735,30 @@ window.__ModuleLoader__.load({
 }
 .sks-card:not([aria-disabled='true']):active { transform: translateY(1px); }
 .sks-card[aria-disabled='true'] { cursor: default; opacity: 0.58; }
+.sks-side {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 8px;
+  width: 74px;
+  padding: 6px 6px 8px;
+  border-left: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: 0 12px 12px 0;
+}
 .sks-pin {
   display: inline-flex;
   flex: none;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
-  width: 34px;
+  align-self: flex-end;
+  width: 28px;
+  height: 28px;
   margin: 0;
-  padding: 11px 4px 0 0;
+  padding: 0;
   border: 0;
-  border-left: 0.5px solid var(--dsw-alias-border-l1);
-  border-radius: 0 12px 12px 0;
+  border-radius: 8px;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
@@ -615,8 +773,30 @@ window.__ModuleLoader__.load({
 .sks-pin:focus-visible {
   outline: 2px solid var(--sks-brand);
   outline-offset: -2px;
-  border-radius: 0 12px 12px 0;
+  border-radius: 8px;
 }
+.skhc-select.sks-cat-select {
+  width: 100%;
+  height: 26px;
+  padding: 0 4px;
+  border-radius: 7px;
+  font-size: 10.5px;
+  line-height: 16px;
+}
+.sks-cat-control {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.sks-cat-label {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 9.5px;
+  line-height: 12px;
+  text-align: center;
+  white-space: nowrap;
+}
+.sks-cat-filter { margin-top: 11px; }
 .sks-index {
   padding-top: 2px;
   color: var(--dsw-alias-label-secondary);
@@ -842,6 +1022,7 @@ window.__ModuleLoader__.load({
 }
 @keyframes sks-spin { to { transform: rotate(360deg); } }
 @keyframes sks-pulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
+${CATEGORY_CSS}
 `
 
     const GLOBAL_CSS = `
@@ -947,6 +1128,14 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-secondary);
   pointer-events: none;
 }
+.skhc-filter.askp-cat-filter {
+  flex-wrap: wrap;
+  margin: 0 0 14px;
+  padding: 0;
+  overflow: visible;
+}
+.askp-cat-meta .skhc-select { height: 26px; font-size: 12px; }
+.askp-category-clear { margin-top: 14px; }
 .askp-title {
   margin: 0;
   font-size: 20px;
@@ -1323,7 +1512,9 @@ window.__ModuleLoader__.load({
 @keyframes askp-skeleton-pulse {
   0%, 100% { opacity: 0.55; }
   50% { opacity: 1; }
-}`
+}
+${CATEGORY_CSS}
+`
 
     function SkillsGlyph({ size = 18, className }) {
       return h('svg', {
@@ -1491,6 +1682,7 @@ window.__ModuleLoader__.load({
           description: typeof item.description === 'string' ? item.description.trim() : '',
           whenToUse: typeof item.whenToUse === 'string' ? item.whenToUse.trim() : '',
           modelInvocable: item.modelInvocable === true,
+          category: normalizeCategory(item.category),
         })
       }
       return result
@@ -1573,6 +1765,73 @@ window.__ModuleLoader__.load({
         rest.sort(byName)
       }
       return pinned.concat(rest)
+    }
+
+    function normalizeCategory(value) {
+      return typeof value === 'string' && CATEGORY_IDS.includes(value) ? value : ''
+    }
+
+    function countByCategory(skills) {
+      const counts = { all: skills.length, uncategorized: 0 }
+      for (const id of CATEGORY_IDS) counts[id] = 0
+      for (const skill of skills) {
+        const id = normalizeCategory(skill.category)
+        counts[id === '' ? 'uncategorized' : id] += 1
+      }
+      return counts
+    }
+
+    function matchesCategory(skill, filter) {
+      if (filter === 'all') return true
+      const id = normalizeCategory(skill.category)
+      return id === '' ? filter === 'uncategorized' : id === filter
+    }
+
+    function CategorySelect({ t, name, value, pending = false, onChange, className }) {
+      const normalized = normalizeCategory(value)
+      return h('select', {
+        className: className === undefined ? 'skhc-select' : `skhc-select ${className}`,
+        value: normalized,
+        'aria-label': t('category.labelFor', { name }),
+        title: t('category.labelFor', { name }),
+        disabled: pending === true,
+        onChange: event => onChange(event.currentTarget.value === '' ? null : event.currentTarget.value),
+      },
+      h('option', { value: '' }, t('category.uncategorized')),
+      CATEGORY_IDS.map(id => h('option', { key: id, value: id }, t('category.' + id))))
+    }
+
+    function CategoryFilter({ t, skills, value, onChange, className }) {
+      const counts = useMemo(() => countByCategory(skills), [skills])
+      const items = [{ id: 'all', label: t('category.all'), count: counts.all }]
+      // Unused categories stay out of the way, but keep the active filter visible
+      // after its last skill is reassigned so an empty result still has context.
+      for (const id of CATEGORY_IDS) {
+        if (counts[id] > 0 || value === id) {
+          items.push({ id, label: t('category.' + id), count: counts[id] })
+        }
+      }
+      if (counts.uncategorized > 0 || value === 'uncategorized') {
+        items.push({
+          id: 'uncategorized',
+          label: t('category.uncategorized'),
+          count: counts.uncategorized,
+        })
+      }
+      return h('div', {
+        className: className === undefined ? 'skhc-filter' : `skhc-filter ${className}`,
+        role: 'group',
+        'aria-label': t('category.filter'),
+      },
+      items.map(item => h('button', {
+        key: item.id,
+        type: 'button',
+        className: 'skhc-chip',
+        'aria-pressed': value === item.id,
+        onClick: () => onChange(item.id),
+      },
+      h('span', null, item.label),
+      h('span', { className: 'skhc-chip-count' }, String(item.count)))))
     }
 
     function makeInvocationLine(name, draft) {
@@ -1662,8 +1921,10 @@ window.__ModuleLoader__.load({
       invoking,
       pinned,
       pinPending,
+      categoryPending,
       onInvoke,
       onTogglePin,
+      onCategoryChange,
       hintId,
     }) {
       const description = skill.description || skill.whenToUse || t('skill.noDescription')
@@ -1696,14 +1957,25 @@ window.__ModuleLoader__.load({
             'data-spin': invoking ? 'true' : 'false',
             'aria-hidden': 'true',
           }, invoking ? h(RefreshGlyph, { size: 14 }) : h(ArrowGlyph, { size: 16 }))),
-          h(PinButton, {
-            t,
-            name: skill.name,
-            pinned: pinned === true,
-            pending: pinPending === true,
-            className: 'sks-pin',
-            onClick: () => onTogglePin(skill),
-          })))
+          h('div', { className: 'sks-side' },
+            h(PinButton, {
+              t,
+              name: skill.name,
+              pinned: pinned === true,
+              pending: pinPending === true,
+              className: 'sks-pin',
+              onClick: () => onTogglePin(skill),
+            }),
+            h('div', { className: 'sks-cat-control' },
+              h('span', { className: 'sks-cat-label' }, t('category.label')),
+              h(CategorySelect, {
+                t,
+                name: skill.name,
+                value: skill.category,
+                pending: categoryPending === true,
+                className: 'sks-cat-select',
+                onChange: next => onCategoryChange(skill, next),
+              })))))
     }
 
     function SkillShelfPanel({
@@ -1715,6 +1987,7 @@ window.__ModuleLoader__.load({
       useTabInfo,
       readCatalog,
       setPin,
+      setCategory,
     }) {
       const headingId = useId()
       const hintId = useId()
@@ -1737,20 +2010,26 @@ window.__ModuleLoader__.load({
       const [feedback, setFeedback] = useState(null)
       const [isChecking, setIsChecking] = useState(true)
       const [pinPending, setPinPending] = useState({})
+      const [categoryFilter, setCategoryFilter] = useState('all')
+      const [categoryPending, setCategoryPending] = useState({})
       const [sortMode, changeSortMode] = useSortMode()
 
       const pendingRef = useRef(false)
       const feedbackTimer = useRef(null)
       const readCatalogRef = useRef(readCatalog)
       const setPinRef = useRef(setPin)
+      const setCategoryRef = useRef(setCategory)
       const searchRef = useRef(null)
       const refreshRef = useRef(null)
       const queueRef = useRef(queue)
       const pendingSubmissionsRef = useRef(pendingSubmissions)
       const pinPendingRef = useRef(new Set())
       const pinControllersRef = useRef(new Set())
+      const categoryPendingRef = useRef(new Set())
+      const categoryControllersRef = useRef(new Set())
       readCatalogRef.current = readCatalog
       setPinRef.current = setPin
+      setCategoryRef.current = setCategory
       queueRef.current = queue
       pendingSubmissionsRef.current = pendingSubmissions
 
@@ -1766,6 +2045,12 @@ window.__ModuleLoader__.load({
       const clearQuery = useCallback(() => {
         if (searchRef.current !== null) searchRef.current.focus()
         setQuery('')
+      }, [])
+
+      const clearFilters = useCallback(() => {
+        setQuery('')
+        setCategoryFilter('all')
+        if (searchRef.current !== null) searchRef.current.focus()
       }, [])
 
       const showFeedback = useCallback((next, lifetime) => {
@@ -1786,6 +2071,8 @@ window.__ModuleLoader__.load({
         if (feedbackTimer.current !== null) clearTimeout(feedbackTimer.current)
         for (const controller of pinControllersRef.current) controller.abort()
         pinControllersRef.current.clear()
+        for (const controller of categoryControllersRef.current) controller.abort()
+        categoryControllersRef.current.clear()
       }, [])
 
       useEffect(() => tab.actions.bindCommands({ refresh: reload }), [tab.actions, reload])
@@ -1935,13 +2222,17 @@ window.__ModuleLoader__.load({
       const total = catalog.skills.length
       const normalizedQuery = query.trim().toLowerCase()
       const rows = useMemo(() => {
-        const filtered = normalizedQuery === ''
-          ? catalog.skills
-          : catalog.skills.filter(skill =>
+        let filtered = catalog.skills
+        if (normalizedQuery !== '') {
+          filtered = filtered.filter(skill =>
             `${skill.name}\n${skill.description}\n${skill.whenToUse}`
               .toLowerCase().includes(normalizedQuery))
+        }
+        if (categoryFilter !== 'all') {
+          filtered = filtered.filter(skill => matchesCategory(skill, categoryFilter))
+        }
         return sortSkills(filtered, catalog.pins, sortMode)
-      }, [catalog.skills, catalog.pins, normalizedQuery, sortMode])
+      }, [catalog.skills, catalog.pins, normalizedQuery, categoryFilter, sortMode])
 
       const queuedSkillName = useMemo(() => {
         for (const skill of catalog.skills) {
@@ -1959,7 +2250,7 @@ window.__ModuleLoader__.load({
 
       let countText = ''
       if (catalog.status === 'ready') {
-        countText = normalizedQuery === ''
+        countText = normalizedQuery === '' && categoryFilter === 'all'
           ? t('count.available', { count: total })
           : t('count.filtered', { shown: rows.length, total })
       }
@@ -2007,6 +2298,60 @@ window.__ModuleLoader__.load({
           pinControllersRef.current.delete(controller)
           if (!controller.signal.aborted) {
             setPinPending(previous => {
+              if (previous[name] !== true) return previous
+              const next = { ...previous }
+              delete next[name]
+              return next
+            })
+          }
+        }
+      }
+
+      const changeCategory = async (skill, nextCategory) => {
+        const name = skill.name
+        if (categoryPendingRef.current.has(name)) return
+        const category = nextCategory === null || nextCategory === undefined
+          ? null
+          : normalizeCategory(nextCategory) || null
+        const current = normalizeCategory(skill.category) || null
+        if (category === current) return
+
+        categoryPendingRef.current.add(name)
+        setCategoryPending(previous => ({ ...previous, [name]: true }))
+        const controller = new AbortController()
+        categoryControllersRef.current.add(controller)
+        try {
+          const result = await setCategoryRef.current({ name, category }, controller.signal)
+          if (controller.signal.aborted) return
+          if (result !== null && result !== undefined && result.ok === true
+            && result.value !== null && typeof result.value === 'object') {
+            const committed = result.value.category === null
+              ? ''
+              : normalizeCategory(result.value.category)
+            setCatalog(previous => ({
+              ...previous,
+              skills: previous.skills.map(item => item.name === name
+                ? { ...item, category: committed }
+                : item),
+            }))
+            return
+          }
+          const code = result !== null && result !== undefined && result.error
+            ? result.error.code
+            : ''
+          showFeedback({
+            tone: 'error',
+            text: t(code === 'available-skills/persist-failed' ? 'category.errorSave' : 'category.error'),
+          }, 5000)
+        } catch {
+          if (!controller.signal.aborted) {
+            showFeedback({ tone: 'error', text: t('category.error') }, 5000)
+          }
+        } finally {
+          categoryPendingRef.current.delete(name)
+          categoryControllersRef.current.delete(controller)
+          if (!controller.signal.aborted) {
+            setCategoryPending(previous => {
               if (previous[name] !== true) return previous
               const next = { ...previous }
               delete next[name]
@@ -2108,13 +2453,15 @@ window.__ModuleLoader__.load({
       } else if (rows.length === 0) {
         body = h(StatePanel, {
           Glyph: SearchGlyph,
-          title: t('filterEmpty.title'),
-          body: t('filterEmpty.body', { count: total }),
+          title: normalizedQuery !== '' ? t('filterEmpty.title') : t('category.emptyTitle'),
+          body: normalizedQuery !== ''
+            ? t('filterEmpty.body', { count: total })
+            : t('category.emptyBody'),
         }, h('button', {
           type: 'button',
           className: 'sks-button',
-          onClick: clearQuery,
-        }, t('filterEmpty.clear')))
+          onClick: clearFilters,
+        }, normalizedQuery !== '' ? t('filterEmpty.clear') : t('category.emptyClear')))
       } else {
         body = h('ul', { className: 'sks-grid', 'aria-label': t('list.label') },
           rows.map((skill, position) => h(SkillCard, {
@@ -2126,8 +2473,10 @@ window.__ModuleLoader__.load({
             invoking: activeSkillName === skill.name,
             pinned: catalog.pins.includes(skill.name),
             pinPending: pinPending[skill.name] === true,
+            categoryPending: categoryPending[skill.name] === true,
             onInvoke: invoke,
             onTogglePin: togglePin,
+            onCategoryChange: changeCategory,
             hintId,
           })))
       }
@@ -2208,6 +2557,15 @@ window.__ModuleLoader__.load({
               'data-refreshing': catalog.status === 'loading' || isChecking ? 'true' : 'false',
               onClick: reload,
             }, h(RefreshGlyph, { size: 16 }))),
+          catalog.status === 'ready' && total > 0
+            ? h(CategoryFilter, {
+                t,
+                skills: catalog.skills,
+                value: categoryFilter,
+                onChange: setCategoryFilter,
+                className: 'sks-cat-filter',
+              })
+            : null,
           h('p', { id: hintId, className: 'sks-hint' }, hint),
           notices.length === 0 ? null : h('div', null, notices)),
         h('div', { className: 'sks-body' }, body),
@@ -2230,7 +2588,9 @@ window.__ModuleLoader__.load({
       error,
       pinned,
       pinPending,
+      categoryPending,
       onTogglePin,
+      onCategoryChange,
     }) {
       const name = String(skill.name ?? '')
       const enabled = skill.enabled !== false
@@ -2284,7 +2644,17 @@ window.__ModuleLoader__.load({
             provider === '' ? null : h('span', { className: 'askp-meta-dot', 'aria-hidden': 'true' }),
             provider === '' ? null : h('span', { className: 'askp-meta-item' },
               h('span', { className: 'askp-meta-label' }, t('meta.provider')),
-              h('span', { className: 'askp-provider' }, provider)))),
+              h('span', { className: 'askp-provider' }, provider)),
+            h('span', { className: 'askp-meta-dot', 'aria-hidden': 'true' }),
+            h('label', { className: 'askp-meta-item askp-cat-meta' },
+              h('span', { className: 'askp-meta-label' }, t('category.label')),
+              h(CategorySelect, {
+                t,
+                name,
+                value: skill.category,
+                pending: categoryPending === true,
+                onChange: next => onCategoryChange(skill, next),
+              })))),
         h('div', { className: 'askp-row-control' },
           h(PinButton, {
             t,
@@ -2311,7 +2681,7 @@ window.__ModuleLoader__.load({
           error ? h('span', { className: 'askp-switch-error', role: 'alert' }, error) : null))
     }
 
-    function GlobalSkillPanel({ t, readCatalog, setEnabled, setPin }) {
+    function GlobalSkillPanel({ t, readCatalog, setEnabled, setPin, setCategory }) {
       const [catalog, setCatalog] = React.useState({
         status: 'loading',
         skills: [],
@@ -2322,6 +2692,8 @@ window.__ModuleLoader__.load({
       const [pending, setPending] = React.useState({})
       const [errors, setErrors] = React.useState({})
       const [pinPending, setPinPending] = React.useState({})
+      const [categoryFilter, setCategoryFilter] = React.useState('all')
+      const [categoryPending, setCategoryPending] = React.useState({})
       const [sortMode, changeSortMode] = useSortMode()
       const readCatalogRef = React.useRef(readCatalog)
       readCatalogRef.current = readCatalog
@@ -2329,10 +2701,14 @@ window.__ModuleLoader__.load({
       setEnabledRef.current = setEnabled
       const setPinRef = React.useRef(setPin)
       setPinRef.current = setPin
+      const setCategoryRef = React.useRef(setCategory)
+      setCategoryRef.current = setCategory
       const pendingRef = React.useRef(new Set())
       const writesRef = React.useRef(new Map())
       const pinPendingRef = React.useRef(new Set())
       const pinWritesRef = React.useRef(new Map())
+      const categoryPendingRef = React.useRef(new Set())
+      const categoryWritesRef = React.useRef(new Map())
 
       React.useEffect(() => () => {
         for (const controller of writesRef.current.values()) controller.abort()
@@ -2341,6 +2717,9 @@ window.__ModuleLoader__.load({
         for (const controller of pinWritesRef.current.values()) controller.abort()
         pinWritesRef.current.clear()
         pinPendingRef.current.clear()
+        for (const controller of categoryWritesRef.current.values()) controller.abort()
+        categoryWritesRef.current.clear()
+        categoryPendingRef.current.clear()
       }, [])
 
       React.useEffect(() => {
@@ -2362,6 +2741,7 @@ window.__ModuleLoader__.load({
                   skills: value.skills.map(skill => ({
                     ...skill,
                     enabled: skill.enabled !== false,
+                    category: normalizeCategory(skill.category),
                   })),
                   pins: cleanPins(value.pins),
                   complete: value.complete !== false,
@@ -2513,15 +2893,89 @@ window.__ModuleLoader__.load({
         })()
       }
 
+      const onCategoryChange = (skill, nextCategory) => {
+        const name = String(skill.name ?? '')
+        if (name === '' || categoryPendingRef.current.has(name)) return
+        const category = nextCategory === null || nextCategory === undefined
+          ? null
+          : normalizeCategory(nextCategory) || null
+        const current = normalizeCategory(skill.category) || null
+        if (category === current) return
+
+        categoryPendingRef.current.add(name)
+        setCategoryPending(previous => ({ ...previous, [name]: true }))
+        setErrors(previous => {
+          if (previous[name] === undefined) return previous
+          const next = { ...previous }
+          delete next[name]
+          return next
+        })
+
+        const controller = new AbortController()
+        categoryWritesRef.current.set(name, controller)
+        void (async () => {
+          try {
+            const result = await setCategoryRef.current(
+              { name, category },
+              controller.signal,
+            )
+            if (controller.signal.aborted) return
+            if (result && result.ok === true
+              && result.value !== null && typeof result.value === 'object') {
+              const committed = result.value.category === null
+                ? ''
+                : normalizeCategory(result.value.category)
+              setCatalog(previous => previous.status === 'ready'
+                ? {
+                    ...previous,
+                    skills: previous.skills.map(item => item.name === name
+                      ? { ...item, category: committed }
+                      : item),
+                  }
+                : previous)
+            } else {
+              const code = result && result.ok === false && result.error
+                && typeof result.error.code === 'string'
+                ? result.error.code
+                : ''
+              setErrors(previous => ({
+                ...previous,
+                [name]: t(code === 'available-skills/persist-failed'
+                  ? 'category.errorSave'
+                  : 'category.error'),
+              }))
+            }
+          } catch {
+            if (controller.signal.aborted) return
+            setErrors(previous => ({ ...previous, [name]: t('category.error') }))
+          } finally {
+            if (categoryWritesRef.current.get(name) === controller) {
+              categoryWritesRef.current.delete(name)
+            }
+            categoryPendingRef.current.delete(name)
+            if (!controller.signal.aborted) {
+              setCategoryPending(previous => {
+                if (previous[name] !== true) return previous
+                const next = { ...previous }
+                delete next[name]
+                return next
+              })
+            }
+          }
+        })()
+      }
+
       const count = catalog.skills.length
       const enabledCount = catalog.skills.reduce(
         (total, skill) => total + (skill.enabled !== false ? 1 : 0),
         0,
       )
-      const orderedSkills = useMemo(
-        () => sortSkills(catalog.skills, catalog.pins, sortMode),
-        [catalog.skills, catalog.pins, sortMode],
-      )
+      const orderedSkills = useMemo(() => {
+        const filtered = categoryFilter === 'all'
+          ? catalog.skills
+          : catalog.skills.filter(skill => matchesCategory(skill, categoryFilter))
+        return sortSkills(filtered, catalog.pins, sortMode)
+      }, [catalog.skills, catalog.pins, categoryFilter, sortMode])
       let summaryText = t('status.loading')
       let summaryTone = 'idle'
       if (catalog.status === 'ready') {
@@ -2578,6 +3032,16 @@ window.__ModuleLoader__.load({
           h('div', { className: 'askp-empty-icon', 'aria-hidden': 'true' }, h(SkillsGlyph, { size: 26 })),
           h('h2', { className: 'askp-empty-title' }, t('empty.title')),
           h('p', { className: 'askp-empty-body' }, t('empty.body')))
+      } else if (orderedSkills.length === 0) {
+        body = h('div', { className: 'askp-empty', role: 'status' },
+          h('div', { className: 'askp-empty-icon', 'aria-hidden': 'true' }, h(SearchGlyph, { size: 26 })),
+          h('h2', { className: 'askp-empty-title' }, t('category.emptyTitle')),
+          h('p', { className: 'askp-empty-body' }, t('category.emptyBody')),
+          h('button', {
+            type: 'button',
+            className: 'skhc-chip askp-category-clear',
+            onClick: () => setCategoryFilter('all'),
+          }, t('category.emptyClear')))
       } else {
         body = h('ul', { className: 'askp-catalog', 'aria-label': t('list.label') },
           orderedSkills.map((skill, index) => {
@@ -2591,7 +3055,9 @@ window.__ModuleLoader__.load({
               error: errors[name] ?? '',
               pinned: catalog.pins.includes(name),
               pinPending: pinPending[name] === true,
+              categoryPending: categoryPending[name] === true,
               onTogglePin,
+              onCategoryChange,
             })
           }))
       }
@@ -2633,6 +3099,15 @@ window.__ModuleLoader__.load({
               },
               h('span', { className: 'askp-summary-dot', 'data-tone': summaryTone, 'aria-hidden': 'true' }),
               h('span', { className: 'askp-summary-text' }, summaryText)))),
+          catalog.status === 'ready' && count > 0
+            ? h(CategoryFilter, {
+                t,
+                skills: catalog.skills,
+                value: categoryFilter,
+                onChange: setCategoryFilter,
+                className: 'askp-cat-filter',
+              })
+            : null,
           banners.length === 0 ? null : h('div', { className: 'askp-banners' }, banners),
           body,
           catalog.status === 'ready'
@@ -2693,6 +3168,8 @@ window.__ModuleLoader__.load({
 
         const setPin = (request, signal) =>
           ctx.connection.rpc.call(GLOBAL_CHANNEL, 'pin', request, signal)
+        const setCategory = (request, signal) =>
+          ctx.connection.rpc.call(GLOBAL_CHANNEL, 'category', request, signal)
 
         ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
           name: 'sidebar.right.pane.tab',
@@ -2702,6 +3179,7 @@ window.__ModuleLoader__.load({
             readCatalog: (request, signal) =>
               ctx.connection.rpc.call(CHANNEL, 'list', { sessionId, ...request }, signal),
             setPin,
+            setCategory,
           }),
         }, SkillShelfPanel))
 
@@ -2729,6 +3207,7 @@ window.__ModuleLoader__.load({
             setEnabled: (request, signal) =>
               ctx.connection.rpc.call(GLOBAL_CHANNEL, 'set', request, signal),
             setPin,
+            setCategory,
           }),
         }, GlobalSkillPanel))
 

@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-session-skill-shelf",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "type": "module",
-  "description": "One DSH skill hub: a global Available skills page with persistent enable switches, shared pinned skills and sorting, plus a session Skills shelf that invokes a skill in one click.",
+  "description": "One DSH skill hub: a global Available skills page and a session Skills shelf with persistent enable switches, shared pinned skills, sorting, and purpose categories.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Hyyyyyy-0623/dsh-session-skill-shelf.git"

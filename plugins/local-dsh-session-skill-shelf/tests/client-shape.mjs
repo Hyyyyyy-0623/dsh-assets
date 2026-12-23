@@ -94,6 +94,12 @@ for (const value of dictionaries.values()) {
 }
 assert.ok('toggle.on' in dictionaries.get('skillsHubGlobal').zh)
 assert.ok('feedback.accepted' in dictionaries.get('sessionSkillShelf').zh)
+for (const value of dictionaries.values()) {
+  for (const id of ['video', 'image', 'document', 'development', 'research', 'other']) {
+    assert.ok(`category.${id}` in value.zh)
+    assert.ok(`category.${id}` in value.en)
+  }
+}
 
 assert.equal(tabDefinition.kind, 'session-skill-shelf')
 assert.equal(tabDefinition.id, PACKAGE)
@@ -119,22 +125,27 @@ const globalInjected = globalMain.inject()
 assert.equal(typeof globalInjected.readCatalog, 'function')
 assert.equal(typeof globalInjected.setEnabled, 'function')
 assert.equal(typeof globalInjected.setPin, 'function')
+assert.equal(typeof globalInjected.setCategory, 'function')
 await globalInjected.readCatalog({ since: 2 }, 'read-signal')
 await globalInjected.setEnabled({ name: 'alpha', enabled: false }, 'set-signal')
 await globalInjected.setPin({ name: 'alpha', pinned: true }, 'pin-signal')
-assert.deepEqual(rpcCalls.slice(0, 3).map(call => [call[0], call[1], call[3]]), [
+await globalInjected.setCategory({ name: 'alpha', category: 'video' }, 'category-signal')
+assert.deepEqual(rpcCalls.slice(0, 4).map(call => [call[0], call[1], call[3]]), [
   ['/dsh-skill-hub-global', 'read', 'read-signal'],
   ['/dsh-skill-hub-global', 'set', 'set-signal'],
   ['/dsh-skill-hub-global', 'pin', 'pin-signal'],
+  ['/dsh-skill-hub-global', 'category', 'category-signal'],
 ])
 assert.deepEqual(JSON.parse(JSON.stringify(rpcCalls[0][2])), { since: 2 })
 assert.deepEqual(JSON.parse(JSON.stringify(rpcCalls[1][2])), { name: 'alpha', enabled: false })
 assert.deepEqual(JSON.parse(JSON.stringify(rpcCalls[2][2])), { name: 'alpha', pinned: true })
+assert.deepEqual(JSON.parse(JSON.stringify(rpcCalls[3][2])), { name: 'alpha', category: 'video' })
 
 const sessionBody = byName('sidebar.right.pane.tab').options
 assert.equal(sessionBody.key, PACKAGE)
 const sessionInjected = sessionBody.inject('session-123')
 assert.equal(typeof sessionInjected.setPin, 'function')
+assert.equal(typeof sessionInjected.setCategory, 'function')
 await sessionInjected.readCatalog({ since: 4 }, 'session-signal')
 assert.deepEqual(JSON.parse(JSON.stringify(rpcCalls.at(-1).slice(0, 3))), [
   '/dsh-session-skill-shelf', 'list', { sessionId: 'session-123', since: 4 },
@@ -145,6 +156,11 @@ assert.deepEqual(JSON.parse(JSON.stringify(rpcCalls.at(-1).slice(0, 3))), [
   '/dsh-skill-hub-global', 'pin', { name: 'alpha', pinned: false },
 ])
 assert.equal(rpcCalls.at(-1)[3], 'session-pin-signal')
+await sessionInjected.setCategory({ name: 'alpha', category: null }, 'session-category-signal')
+assert.deepEqual(JSON.parse(JSON.stringify(rpcCalls.at(-1).slice(0, 3))), [
+  '/dsh-skill-hub-global', 'category', { name: 'alpha', category: null },
+])
+assert.equal(rpcCalls.at(-1)[3], 'session-category-signal')
 
 const header = byName('conversation.session.header.actions').options
 assert.equal(header.id, 'session-skill-shelf')
@@ -158,4 +174,4 @@ assert.match(
   /'data-available-skills-styles': 'true' \}, GLOBAL_CSS\)/,
 )
 
-console.log('client shape tests: two locales, five slots, both RPCs, session picker and header entry OK')
+console.log('client shape tests: two locales, five slots, catalog RPCs, category filter, session picker and header entry OK')

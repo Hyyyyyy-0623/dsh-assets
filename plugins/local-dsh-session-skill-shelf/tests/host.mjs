@@ -13,6 +13,15 @@ const OWNER = { principal: { kind: 'owner' } }
 const GUEST = { principal: { kind: 'guest' } }
 const signal = new AbortController().signal
 
+function beforeDeadline(promise, label) {
+  let timer
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), 1000)
+    timer.unref?.()
+  })
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer))
+}
+
 function summary(name, description) {
   return {
     name,
@@ -162,6 +171,7 @@ result = await waitingGlobal
 assert.equal(result.ok, true)
 assert.ok(result.value.revision > originalRevision)
 assert.equal(result.value.skills.find(skill => skill.name === 'alpha').enabled, false)
+assert.equal(result.value.skills.find(skill => skill.name === 'beta').category, null)
 assert.equal(result.value.skills.find(skill => skill.name === 'beta').enabled, true)
 
 sessionResult = await waitingSession
@@ -181,6 +191,7 @@ const stateFile = join(
 )
 assert.deepEqual(JSON.parse(await readFile(stateFile, 'utf8')), { version: 1, disabled: ['alpha'] })
 const pinStateFile = join(dirname(stateFile), 'pinned-skills.json')
+const categoryStateFile = join(dirname(stateFile), 'skill-categories.json')
 
 // Pin order is shared by both views and wakes both of their long-polls.
 const pinRevision = result.value.revision
@@ -207,6 +218,42 @@ assert.equal((await first.callGlobal('pin', { name: 'Bad Name', pinned: true }))
 assert.equal((await first.callGlobal('pin', { name: 'alpha', pinned: 'yes' })).error.code, 'available-skills/bad-request')
 assert.equal((await first.callGlobal('pin', { name: 'alpha', pinned: true }, GUEST)).error.code, 'available-skills/forbidden')
 
+// Categories are shared by both views and wake both of their long-polls.
+result = await first.callGlobal('read', {})
+const categoryRevision = result.value.revision
+const waitingCategoryGlobal = first.callGlobal('read', { since: categoryRevision })
+const waitingCategorySession = first.callSession({ sessionId: 'session-a', since: categoryRevision })
+let categoryResult = await first.callGlobal('category', { name: 'beta', category: 'video' })
+assert.equal(categoryResult.ok, true)
+assert.deepEqual(categoryResult.value, { name: 'beta', category: 'video' })
+result = await waitingCategoryGlobal
+assert.equal(result.ok, true)
+assert.ok(result.value.revision > categoryRevision)
+assert.equal(result.value.skills.find(skill => skill.name === 'beta').category, 'video')
+assert.equal(result.value.skills.find(skill => skill.name === 'alpha').category, null)
+sessionResult = await waitingCategorySession
+assert.deepEqual(sessionResult.value.skills.map(skill => skill.name), ['beta'])
+assert.equal(sessionResult.value.skills[0].category, 'video')
+assert.deepEqual(JSON.parse(await readFile(categoryStateFile, 'utf8')), {
+  version: 1,
+  assignments: { beta: 'video' },
+})
+categoryResult = await first.callGlobal('category', { name: 'alpha', category: 'research' })
+assert.deepEqual(categoryResult.value, { name: 'alpha', category: 'research' })
+assert.deepEqual(JSON.parse(await readFile(categoryStateFile, 'utf8')).assignments, {
+  alpha: 'research',
+  beta: 'video',
+})
+categoryResult = await first.callGlobal('category', { name: 'alpha', category: null })
+assert.deepEqual(categoryResult.value, { name: 'alpha', category: null })
+result = await first.callGlobal('read', {})
+assert.equal(result.value.skills.find(skill => skill.name === 'alpha').category, null)
+assert.deepEqual(JSON.parse(await readFile(categoryStateFile, 'utf8')).assignments, { beta: 'video' })
+assert.equal((await first.callGlobal('category', { name: 'Bad Name', category: 'video' })).error.code, 'available-skills/bad-request')
+assert.equal((await first.callGlobal('category', { name: 'alpha', category: 'unknown' })).error.code, 'available-skills/bad-request')
+assert.equal((await first.callGlobal('category', { name: 'alpha', category: '' })).error.code, 'available-skills/bad-request')
+assert.equal((await first.callGlobal('category', { name: 'alpha', category: 'video' }, GUEST)).error.code, 'available-skills/forbidden')
+
 assert.equal((await first.callGlobal('read', {}, GUEST)).error.code, 'available-skills/forbidden')
 assert.equal((await first.callGlobal('set', { name: 'alpha', enabled: true }, GUEST)).error.code, 'available-skills/forbidden')
 assert.equal((await first.callGlobal('set', { name: 'missing', enabled: false })).error.code, 'available-skills/not-found')
@@ -224,6 +271,7 @@ assert.equal((await skills.get('alpha')).name, 'alpha')
 const second = createContext(skills)
 result = await second.callGlobal('read', {})
 assert.equal(result.value.skills.find(skill => skill.name === 'alpha').enabled, false)
+assert.equal(result.value.skills.find(skill => skill.name === 'beta').category, 'video')
 assert.deepEqual(result.value.pins, ['beta'])
 assert.deepEqual((await skills.snapshot()).skills.map(skill => skill.name), ['beta'])
 
@@ -237,6 +285,7 @@ assert.deepEqual((await skills.snapshot()).skills.map(skill => skill.name), ['al
 sessionResult = await third.callSession({ sessionId: 'session-a' })
 assert.deepEqual(sessionResult.value.skills.map(skill => skill.name), ['alpha', 'beta'])
 assert.deepEqual(sessionResult.value.pins, ['beta'])
+assert.equal(sessionResult.value.skills.find(skill => skill.name === 'beta').category, 'video')
 assert.deepEqual(JSON.parse(await readFile(stateFile, 'utf8')), { version: 1, disabled: [] })
 await third.dispose()
 assert.equal(Object.hasOwn(skills, 'snapshot'), false)
@@ -252,11 +301,11 @@ const waitingAlpha = alphaInstance.callGlobal('read', { since: alphaRevision })
 const waitingAlphaSession = alphaInstance.callSession({ sessionId: 'session-a', since: alphaRevision })
 let betaResult = await betaInstance.callGlobal('set', { name: 'alpha', enabled: false })
 assert.equal(betaResult.ok, true)
-alphaResult = await waitingAlpha
+alphaResult = await beforeDeadline(waitingAlpha, 'cross-instance switch invalidation')
 assert.equal(alphaResult.ok, true)
 assert.ok(alphaResult.value.revision > alphaRevision)
 assert.equal(alphaResult.value.skills.find(skill => skill.name === 'alpha').enabled, false)
-sessionResult = await waitingAlphaSession
+sessionResult = await beforeDeadline(waitingAlphaSession, 'cross-instance session invalidation')
 assert.deepEqual(sessionResult.value.skills.map(skill => skill.name), ['beta'])
 
 // A throwing observer must not turn an already-committed toggle into a failure.
@@ -297,6 +346,7 @@ assert.deepEqual(JSON.parse(await readFile(stateFile, 'utf8')), { version: 1, di
 alphaResult = await alphaInstance.callGlobal('read', {})
 assert.deepEqual(alphaResult.value.skills.map(skill => skill.enabled), [true, true])
 assert.deepEqual(alphaResult.value.pins, ['beta'])
+assert.equal(alphaResult.value.skills.find(skill => skill.name === 'beta').category, 'video')
 
 // Pin writes are serialized too, and invalidate readers of the shared catalog.
 const pinWait = alphaInstance.callGlobal('read', { since: alphaResult.value.revision })
@@ -314,9 +364,39 @@ assert.ok(pinAfter.value.revision > alphaResult.value.revision)
 alphaResult = await alphaInstance.callGlobal('read', {})
 assert.deepEqual(alphaResult.value.pins, ['alpha'])
 assert.deepEqual(JSON.parse(await readFile(pinStateFile, 'utf8')), { version: 1, pinned: ['alpha'] })
+
+// Category writes are serialized and shared by both mounted instances too.
+const [categoryAlphaResult, categoryBetaResult] = await Promise.all([
+  alphaInstance.callGlobal('category', { name: 'alpha', category: 'image' }),
+  betaInstance.callGlobal('category', { name: 'beta', category: 'document' }),
+])
+assert.equal(categoryAlphaResult.ok, true)
+assert.equal(categoryBetaResult.ok, true)
+alphaResult = await alphaInstance.callGlobal('read', {})
+assert.equal(alphaResult.value.skills.find(skill => skill.name === 'alpha').category, 'image')
+assert.equal(alphaResult.value.skills.find(skill => skill.name === 'beta').category, 'document')
+assert.deepEqual(JSON.parse(await readFile(categoryStateFile, 'utf8')), {
+  version: 1,
+  assignments: { alpha: 'image', beta: 'document' },
+})
+
+// Pin and category changes broadcast to readers owned by another mounted copy.
+const crossPinWait = alphaInstance.callGlobal('read', { since: alphaResult.value.revision })
+await betaInstance.callGlobal('pin', { name: 'beta', pinned: true })
+const crossPin = await beforeDeadline(crossPinWait, 'cross-instance pin invalidation')
+assert.equal(crossPin.ok, true)
+assert.deepEqual(crossPin.value.pins, ['beta', 'alpha'])
+
+alphaResult = await alphaInstance.callGlobal('read', {})
+const crossCategoryWait = alphaInstance.callGlobal('read', { since: alphaResult.value.revision })
+await betaInstance.callGlobal('category', { name: 'alpha', category: 'other' })
+const crossCategory = await beforeDeadline(crossCategoryWait, 'cross-instance category invalidation')
+assert.equal(crossCategory.ok, true)
+assert.equal(crossCategory.value.skills.find(skill => skill.name === 'alpha').category, 'other')
+
 await alphaInstance.dispose()
 await betaInstance.dispose()
 assert.equal(Object.hasOwn(sharedSkills, 'snapshot'), false)
 
 await rm(home, { recursive: true, force: true })
-console.log('host tests: gate, switches, pins, shared invalidation, abort, concurrency and cleanup OK')
+console.log('host tests: gate, switches, pins, categories, invalidation, abort, concurrency and cleanup OK')
