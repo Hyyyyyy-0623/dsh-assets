@@ -19,12 +19,19 @@
 
 - `skills/<name>/` — DSH skill 包（通常包含 `SKILL.md`；中文说明放在同目录的 `README.md`）
 - `plugins/<package-name>/` — 本地 DSH 插件包（中文说明放在目录内的 `README.md`）
+- `history/<skills|plugins>/<asset>/` — 自动生成的更新说明、版本索引与完整历史版本快照
 
 `@scope/name` 形式的包名会存为 `scope-name`，例如 `@local/dsh-github-asset-sync` 存放在 `plugins/local-dsh-github-asset-sync/`。
 
 ## 中文说明约定
 
 每个资产目录应包含中文说明（`README.md` 或其他中文文档）。如果缺少，应补充资产用途、入口和限制，不要只依赖英文说明。
+
+## 版本历史与更新说明
+
+- 每次同步改变资产时，会在资产目录生成或更新 `UPDATE.md`（如果资产自带同名文件，会保留它并使用 `UPDATE.dsh.md` 等备选名）。其中列出当前版本、本次新增 / 修改 / 删除的文件和全部历史版本链接。
+- 每个历史版本保存在 `history/<skills|plugins>/<asset>/<versionId>/`，包含 `UPDATE.md` 和 `files/` 下的完整快照；版本索引位于 `history/<skills|plugins>/<asset>/index.json`。
+- `versionId` 形如 `v0001-20261223T122031Z`，由每个资产独立递增的序号与 UTC 时间组成。历史快照不会被后续同步删除。
 
 ---
 
@@ -34,5 +41,6 @@ This repository contains DSH skills and local DeepSeek Harness plugins synced fr
 
 - `skills/<name>/` — DSH skill bundles
 - `plugins/<package-name>/` — local DSH plugin bundles
+- `history/<skills|plugins>/<asset>/` — generated update notes, version index, and immutable snapshots
 
-Only files under the synced asset directories are uploaded. Node modules, VCS folders, symlinks, oversized files, and common credential filenames are skipped.
+Each asset update also stores a Chinese `UPDATE.md`, a version index, and a full snapshot under `history/` so previous versions remain available. Only files under the synced asset directories are uploaded. Node modules, VCS folders, symlinks, oversized files, and common credential filenames are skipped.
