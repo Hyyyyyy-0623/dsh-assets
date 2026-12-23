@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-github-asset-sync",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
-  "description": "Adds a per-session switch beneath the composer that syncs generated or updated skills and local DSH plugins to a GitHub repository.",
+  "description": "Adds a per-session switch beneath the composer that uploads changed skills and local DSH plugins through the GitHub API, with a Git fallback.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

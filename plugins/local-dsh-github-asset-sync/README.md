@@ -30,13 +30,22 @@ plugins/<package-name>/...
 - 不做递归 `**/SKILL.md` 发现；DSH 不把运行时注册、内置 skill 或没有落盘的虚拟 skill 当作本插件的上传对象。仅以本地文件系统上的资产为准。
 - 删除整个 skill / 插件目录目前不会自动删除 GitHub 上的副本；删除 / 重命名资产包内的文件会随下一次整目录同步反映到远端。
 
+## 上传路径：GitHub API 增量上传，Git 回退
+
+1. **凭据探测（不弹窗、不保存 token）**：如果环境里有 `GH_TOKEN` 或 `GITHUB_TOKEN`，优先使用它；否则调用已登录的 GitHub CLI：`gh auth token`。`gh` 不在 `PATH` 时，Windows 还会检查 `%ProgramFiles%\GitHub CLI\gh.exe`、`%ProgramFiles(x86)%\GitHub CLI\gh.exe`、`%LOCALAPPDATA%\GitHub CLI\gh.exe` 等常见安装位置，也支持 `GH_PATH` 环境变量；其他平台检查 `/opt/homebrew/bin/gh`、`/usr/local/bin/gh`、`/usr/bin/gh`、`/snap/bin/gh`。
+2. **GitHub API 快速路径**：拿到凭据后调用 GitHub Git Data API。读取远端分支最新提交的 tree，按 Git blob SHA 比较本地资产中的文件：内容未变的文件完全不发送；变化或新增的文本文件（≤1 MiB 的 UTF-8）在新建 tree 时内联，二进制文件按需创建 blob；资产目录里已删除的文件用 `sha: null` 从 `base_tree` 删除。随后创建一个 commit 并更新分支引用。**不创建本地暂存克隆、不做 fetch / checkout / reset / 全量复制。** 如更新分支引用时远端被推进（HTTP 409/422），会重新读取最新树并重试一次。
+3. **Git 回退路径**：没有可用凭据、目标分支尚不存在、API 报错 / 限流 / 仓库过大，或分支保护使 API 无法更新引用时，自动回退到原有 `git clone/checkout/reset → 复制 → commit → push` 流程。回退使用本机 Git 凭据管理器；非快进推送仍会尝试一次 `pull --rebase` 后重推。
+4. **可观测**：状态接口 / `github_asset_sync` 的 `status` 会给出 `Last upload path`；界面「详情」会显示「上传通道：GitHub API · 仅变更文件」或「Git · 本地暂存克隆回退」。提交信息中带 `Transport: github-api` 或 `Transport: git`。
+
+限制：API 路径需要凭据有 `repo` 范围（`gh` 登录示例中的默认范围包含它）。目标分支不存在时 API 路径会失败并回退 Git，由 Git 创建分支；若仓库开启了禁止直推的分支保护，两种路径都需要走 PR，不会绕过保护。遇到无效的 `GH_TOKEN` 时不会自动改用其他 token，而是尝试 Git 回退（其凭据可能同样受该环境变量影响）。
+
 ## 跳过与安全边界
 
 - 不读取或保存 GitHub token；推送调用本机 `git`，沿用用户的 Git 凭据管理器（Git Credential Manager / VS Code 登录 GitHub 后写入系统凭据库的账号）。如果 `git push` 报认证错误，请先在终端确认该账号可推送目标仓库。
 - 跳过 `.git`、`node_modules`、`__pycache__`、`.venv`、`venv`、符号链接，以及超过 20 MiB 的单个文件；单个资产超过 5000 个文件时整个资产跳过并计入跳过数量，不会上传半截内容。
 - 跳过常见凭据文件名：`.env` 及其变体、`*.pem`、`*.key`、`*.p12`、`*.pfx`、`*.keystore`、`id_rsa*`、`id_ed25519*`、`credentials*`、`secrets*`、`.npmrc`、`.netrc`、`.pypirc`。`.env.example` / `.env.sample` / `.env.template` 保留。
 - 对 2 MiB 以内的文本内容检查高置信度凭据特征（私钥块、GitHub token 前缀、AWS access key）；命中时跳过该文件并计入跳过数量。2–20 MiB 的文件仍可能包含未被扫描的敏感内容，请只同步自己确认安全的资产。
-- 不向 GitHub 发送会话对话内容、系统提示或工具输出；只上传资产目录里的文件。提交信息包含 session id 与资产名，用于审计来源。
+- 不向 GitHub 发送会话对话内容、系统提示或工具输出；只上传资产目录里的文件。提交信息包含 session id、资产名与 `Transport`，用于审计来源。
 - 只接受无内嵌凭据的 `github.com` HTTPS 克隆地址或 `git@github.com:<owner>/<repo>.git` 地址。
 
 ## 更改仓库或分支
@@ -47,7 +56,7 @@ plugins/<package-name>/...
 { "action": "configure", "repoUrl": "https://github.com/<owner>/<repo>.git", "branch": "main" }
 ```
 
-`configure` 只接受 HTTPS/SSH GitHub 仓库克隆地址和普通分支名。新配置在下次同步时生效；目标分支在远端不存在时，会从当前默认分支创建。请确保该仓库至少有一个初始提交（空仓库也能首次创建提交，但建议先在 GitHub 建立 README）。
+`configure` 只接受 HTTPS/SSH GitHub 仓库克隆地址和普通分支名。新配置在下次同步时生效；目标分支在远端不存在时，Git 回退路径会从当前默认分支创建。请确保该仓库至少有一个初始提交（建议先在 GitHub 建立 README）。
 
 `github_asset_sync` 的其他动作：
 
@@ -58,8 +67,8 @@ plugins/<package-name>/...
 
 ## 实现与限制
 
-- Host 半在 `index.js`：发现资产、跟踪会话、管理按会话开关、持久化状态、提供 Host RPC 与 `github_asset_sync` 工具。Client 半在 `client.js`：在 `conversation.composer.dock` 注册开关与状态行，样式只使用 DSH 主题 token。
-- 同步使用插件私有目录 `~/.dsh/data/dsh-github-asset-sync/repo` 作为提交暂存克隆。每次推送前重置到 `origin/<branch>`，然后整目录覆盖资产、`git add -A`、提交并推送。并发同步按单一队列串行执行；非快进推送会尝试一次 `pull --rebase` 后重推。
+- Host 半在 `index.js`：发现资产、跟踪会话、管理按会话开关、持久化状态、探测 GitHub CLI 登录、执行 GitHub API 增量上传或 Git 回退，并提供 Host RPC 与 `github_asset_sync` 工具。Client 半在 `client.js`：在 `conversation.composer.dock` 注册开关、状态行和用 `useDocumentPortal()` 挂载的「详情」对话框，样式只使用 DSH 主题 token。
+- Git 回退使用插件私有目录 `~/.dsh/data/dsh-github-asset-sync/repo` 作为提交暂存克隆。每次推送前重置到 `origin/<branch>`，然后整目录覆盖资产、`git add -A`、提交并推送。并发同步按单一队列串行执行；非快进推送会尝试一次 `pull --rebase` 后重推。走 GitHub API 时不会创建或使用这个克隆。
 - 只在会话顶层 turn 结束时触发；子 Agent 会话不拥有独立开关。手动关闭不会中止已经启动的 `git push`。首次开启会读取本会话已有的 `workspace/changes` 摘要与文件工具历史；内容相同的文件不会产生新提交。
 - 状态文件、暂存克隆和 Git 操作依赖 Host 进程及其本机 `git` 可执行文件。如果 Git 凭据管理器需要交互同意而后台进程无法弹出窗口，请先在终端完成一次 `git ls-remote <repo-url>` 或登录。
 - 不负责创建 GitHub 仓库，也不绕过审批 / 权限；DSH 工具调用仍受当前会话权限策略约束。
@@ -74,4 +83,4 @@ node --check client.js
 node tests/host.test.mjs
 ```
 
-`tests/host.test.mjs` 覆盖资产路径识别、仅按显式会话命中发现资产、敏感 / 依赖文件跳过，以及针对本地 bare Git 仓库的「首次推送 → 已是最新 → 优化后再推送」流程。
+`tests/host.test.mjs` 覆盖资产路径识别、仅按显式会话命中发现资产、敏感 / 依赖文件跳过、本地 bare Git 仓库的「首次推送 → 已是最新 → 优化后再推送」流程，以及模拟 GitHub API 的增量上传、二进制 blob、文件删除、非快进重试和无变化短路。

@@ -50,6 +50,7 @@ window.__ModuleLoader__.load({
       'details.scope': '生效范围',
       'details.scopeValue': '仅当前会话 · 新会话默认关闭',
       'details.state': '当前状态',
+      'details.transport': '上传通道',
       'details.commit': '最近上传',
       'details.assets': '本次资产',
       'details.files': '变更文件',
@@ -57,6 +58,9 @@ window.__ModuleLoader__.load({
       'details.error': '错误详情',
       'details.none': '暂无',
       'details.filesValue': '{count} {unit}',
+      'transport.api': 'GitHub API · 仅变更文件',
+      'transport.git': 'Git · 本地暂存克隆回退',
+      'transport.none': '暂无',
     }
 
     const EN = {
@@ -100,6 +104,7 @@ window.__ModuleLoader__.load({
       'details.scope': 'Scope',
       'details.scopeValue': 'This session only · new sessions start off',
       'details.state': 'Current status',
+      'details.transport': 'Upload path',
       'details.commit': 'Last upload',
       'details.assets': 'Assets',
       'details.files': 'Changed files',
@@ -107,6 +112,9 @@ window.__ModuleLoader__.load({
       'details.error': 'Error details',
       'details.none': 'None',
       'details.filesValue': '{count} {unit}',
+      'transport.api': 'GitHub API · changed files only',
+      'transport.git': 'Git · staging-clone fallback',
+      'transport.none': 'None',
     }
 
     const CSS = `
@@ -552,6 +560,11 @@ window.__ModuleLoader__.load({
       const repoBranch = cleanText(data?.repo?.branch)
       const inlineActionDisabled = working || offline || status === 'syncing' || syncingNow
       const inlineActionLabel = (enabled && status === 'syncing') || syncingNow ? t('action.syncing') : t('action.sync')
+      const transportLabel = data?.lastTransport === 'github-api'
+        ? t('transport.api')
+        : data?.lastTransport === 'git'
+          ? t('transport.git')
+          : t('transport.none')
 
       const tip = []
       if (repoLabel) tip.push(t('hint.repo', { repo: repoLabel, branch: repoBranch }))
@@ -594,6 +607,7 @@ window.__ModuleLoader__.load({
         fact('repo', t('details.repo'), repoValue),
         fact('scope', t('details.scope'), t('details.scopeValue')),
         fact('state', t('details.state'), statusLine),
+        fact('transport', t('details.transport'), transportLabel),
         fact('commit', t('details.commit'), commitFact),
         fact('assets', t('details.assets'), assets.length > 0 ? assets.join(', ') : t('details.none')),
         fact('files', t('details.files'), changedFiles > 0

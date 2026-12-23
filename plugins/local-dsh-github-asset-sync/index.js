@@ -4,10 +4,13 @@
  * A per-session switch records whether assets created or changed in that
  * session should be uploaded after each completed turn. The Host discovers
  * skill bundles under DSH's skill roots and local DSH plugin bundles under the
- * workspace or profile, copies selected files into a plugin-owned Git clone,
- * commits them, and pushes through the computer's normal Git credentials.
+ * workspace or profile. It prefers a GitHub Git Data API upload (GitHub CLI
+ * login or GH_TOKEN) that sends only changed files, and falls back to a
+ * plugin-owned Git staging clone with the computer's normal Git credentials.
  */
 
+import { isUtf8 } from 'node:buffer'
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import {
   copyFile,
@@ -20,7 +23,7 @@ import {
   unlink,
   writeFile,
 } from 'node:fs/promises'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 
@@ -31,6 +34,8 @@ const WAIT_MS = 12000
 const MAX_FILE_BYTES = 20 * 1024 * 1024
 const MAX_ASSET_FILES = 5000
 const MAX_ERROR_LENGTH = 600
+const MAX_INLINE_TEXT_BYTES = 1024 * 1024
+const GITHUB_API_ROOT = 'https://api.github.com'
 const DEFAULT_REPO_URL = 'https://github.com/Hyyyyyy-0623/dsh-assets.git'
 const DEFAULT_BRANCH = 'main'
 const STATUSES = new Set(['idle', 'success', 'up_to_date', 'error', 'syncing'])
@@ -105,6 +110,7 @@ function defaultSessionEntry() {
     lastAssets: [],
     changedFiles: 0,
     skipped: 0,
+    lastTransport: '',
   }
 }
 
@@ -126,6 +132,9 @@ function normalizeSessionEntry(raw) {
     ? Math.floor(raw.changedFiles)
     : 0
   entry.skipped = Number.isFinite(raw.skipped) && raw.skipped >= 0 ? Math.floor(raw.skipped) : 0
+  entry.lastTransport = raw.lastTransport === 'github-api' || raw.lastTransport === 'git'
+    ? raw.lastTransport
+    : ''
   if (!entry.enabled && entry.lastStatus === 'syncing') entry.lastStatus = 'idle'
   return entry
 }
@@ -756,6 +765,7 @@ async function syncAssetsToGit(assets, { repoUrl, branch, repoDir, sessionId }) 
     return {
       kind: 'up_to_date',
       commit: head.ok ? head.stdout.trim() : '',
+      transport: 'git',
       changedFiles: 0,
       skipped: stats.skipped,
       assets: copied.map(asset => asset.name),
@@ -769,6 +779,7 @@ async function syncAssetsToGit(assets, { repoUrl, branch, repoDir, sessionId }) 
     return {
       kind: 'up_to_date',
       commit: head.ok ? head.stdout.trim() : '',
+      transport: 'git',
       changedFiles: 0,
       skipped: stats.skipped,
       assets: copied.map(asset => asset.name),
@@ -784,6 +795,7 @@ async function syncAssetsToGit(assets, { repoUrl, branch, repoDir, sessionId }) 
     '',
     `Session: ${sessionId}`,
     `Assets: ${shownNames}${more}`,
+    'Transport: git',
   ].join('\n')
   let commit = await runGitProc(['-c', 'commit.gpgsign=false', 'commit', '-m', message], repoDir, 60000)
   if (!commit.ok && /identity|user\.email|user\.name|empty ident/i.test(`${commit.stderr}\n${commit.stdout}`)) {
@@ -812,9 +824,436 @@ async function syncAssetsToGit(assets, { repoUrl, branch, repoDir, sessionId }) 
   return {
     kind: 'pushed',
     commit: head,
+    transport: 'git',
     changedFiles,
     skipped: stats.skipped,
     assets: names,
+  }
+}
+
+function gitBlobSha(buffer) {
+  return createHash('sha1')
+    .update(`blob ${buffer.length}\0`)
+    .update(buffer)
+    .digest('hex')
+}
+
+function canInlineTreeText(buffer) {
+  return buffer.length <= MAX_INLINE_TEXT_BYTES && isUtf8(buffer) && !buffer.includes(0)
+}
+
+/**
+ * Read an asset through the same filters as the Git staging path, but keep
+ * only the files that differ from the remote tree in memory for the API path.
+ */
+async function collectAssetFiles(asset) {
+  const stats = newCopyStats()
+  const files = new Map()
+  let info
+  try {
+    info = await lstat(asset.source)
+  } catch {
+    return { present: false, files, skipped: 0, ignored: false }
+  }
+  if (info.isSymbolicLink()) {
+    stats.skippedSymlink++
+    return { present: true, files, skipped: skippedTotal(stats), ignored: false }
+  }
+  if (asset.flat || info.isFile()) {
+    const name = basename(asset.source)
+    if (SKIP_FILE_NAMES.has(name) || isSecretLikeName(name)) {
+      stats.skippedSensitive++
+    } else if (info.size > MAX_FILE_BYTES) {
+      stats.skippedLarge++
+    } else {
+      let data = null
+      try {
+        data = await readFile(asset.source)
+      } catch {
+        stats.skippedOther++
+      }
+      if (data !== null) {
+        if (data.length <= 2 * 1024 * 1024 && mayContainSecret(data)) {
+          stats.skippedSensitive++
+        } else {
+          files.set(asset.remotePath, data)
+          stats.files++
+          stats.bytes += data.length
+        }
+      }
+    }
+    return { present: true, files, skipped: skippedTotal(stats), ignored: false }
+  }
+  if (!info.isDirectory()) {
+    stats.skippedOther++
+    return { present: true, files, skipped: skippedTotal(stats), ignored: false }
+  }
+
+  const state = { seen: 0, tooMany: false }
+  const walk = async (directory, relativeDirectory) => {
+    let entries
+    try {
+      entries = await readdir(directory, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (state.seen >= MAX_ASSET_FILES) {
+        state.tooMany = true
+        return
+      }
+      if (entry.isSymbolicLink()) {
+        stats.skippedSymlink++
+        continue
+      }
+      const source = join(directory, entry.name)
+      const relativePath = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name
+      if (entry.isDirectory()) {
+        if (SKIP_DIR_NAMES.has(entry.name)) continue
+        await walk(source, relativePath)
+        if (state.tooMany) return
+        continue
+      }
+      if (!entry.isFile()) {
+        stats.skippedOther++
+        continue
+      }
+      state.seen++
+      if (SKIP_FILE_NAMES.has(entry.name) || isSecretLikeName(entry.name)) {
+        stats.skippedSensitive++
+        continue
+      }
+      let fileInfo
+      try {
+        fileInfo = await lstat(source)
+      } catch {
+        stats.skippedOther++
+        continue
+      }
+      if (fileInfo.size > MAX_FILE_BYTES) {
+        stats.skippedLarge++
+        continue
+      }
+      let data
+      try {
+        data = await readFile(source)
+      } catch {
+        stats.skippedOther++
+        continue
+      }
+      if (data.length <= 2 * 1024 * 1024 && mayContainSecret(data)) {
+        stats.skippedSensitive++
+        continue
+      }
+      files.set(`${asset.remotePath}/${relativePath}`, data)
+      stats.files++
+      stats.bytes += data.length
+    }
+  }
+  await walk(asset.source, '')
+  if (state.tooMany) {
+    return { present: true, files: new Map(), skipped: 1, ignored: true, tooMany: true }
+  }
+  return { present: true, files, skipped: skippedTotal(stats), ignored: false }
+}
+
+function planApiChanges(assets, treeEntries) {
+  const remote = new Map()
+  for (const entry of treeEntries ?? []) {
+    if (entry && entry.type === 'blob' && typeof entry.path === 'string' && typeof entry.sha === 'string') {
+      remote.set(entry.path, entry)
+    }
+  }
+  const upserts = []
+  const deletions = []
+  const changedNames = []
+  const includedNames = []
+  for (const asset of assets) {
+    if (!asset.present || asset.ignored) continue
+    includedNames.push(asset.name)
+    const prefix = asset.remotePath
+    const local = asset.files instanceof Map ? asset.files : new Map()
+    let changed = false
+    for (const [path, content] of local) {
+      const sha = gitBlobSha(content)
+      if (remote.get(path)?.sha !== sha) {
+        upserts.push({ path, content, sha })
+        changed = true
+      }
+    }
+    for (const path of remote.keys()) {
+      if (path === prefix || path.startsWith(`${prefix}/`)) {
+        if (!local.has(path)) {
+          deletions.push(path)
+          changed = true
+        }
+      }
+    }
+    if (changed && !changedNames.includes(asset.name)) changedNames.push(asset.name)
+  }
+  return {
+    upserts,
+    deletions,
+    changedNames,
+    includedNames: [...new Set(includedNames)],
+  }
+}
+
+class GitHubApiError extends Error {
+  constructor(status, message, method, path) {
+    super(message)
+    this.name = 'GitHubApiError'
+    this.status = status
+    this.method = method
+    this.path = path
+  }
+}
+
+async function githubApi(token, method, path, body) {
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+    'User-Agent': 'dsh-github-asset-sync',
+  }
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  let response
+  try {
+    response = await fetch(`${GITHUB_API_ROOT}${path}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(30000),
+    })
+  } catch (error) {
+    throw new GitHubApiError(0, `GitHub request failed: ${errorMessage(error)}`, method, path)
+  }
+  const text = await response.text()
+  let data = null
+  if (text !== '') {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      data = null
+    }
+  }
+  if (!response.ok) {
+    const detail = data && typeof data.message === 'string' ? data.message : `HTTP ${response.status}`
+    const extra = data && Array.isArray(data.errors)
+      ? ` (${data.errors.map(item => item?.message ?? JSON.stringify(item)).join('; ').slice(0, 180)})`
+      : ''
+    throw new GitHubApiError(response.status, `${detail}${extra}`, method, path)
+  }
+  return data
+}
+
+function ghCandidateCommands() {
+  const commands = []
+  if (typeof process.env.GH_PATH === 'string' && process.env.GH_PATH.trim() !== '') {
+    commands.push(process.env.GH_PATH.trim())
+  }
+  commands.push('gh', 'gh.exe')
+  if (process.platform === 'win32') {
+    const programFiles = process.env.ProgramFiles || 'C:\\Program Files'
+    const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)'
+    const localAppData = process.env.LOCALAPPDATA
+    const programData = process.env.ProgramData
+    commands.push(
+      join(programFiles, 'GitHub CLI', 'gh.exe'),
+      join(programFilesX86, 'GitHub CLI', 'gh.exe'),
+    )
+    if (localAppData) {
+      commands.push(
+        join(localAppData, 'GitHub CLI', 'gh.exe'),
+        join(localAppData, 'Programs', 'GitHub CLI', 'gh.exe'),
+      )
+    }
+    if (programData) commands.push(join(programData, 'chocolatey', 'bin', 'gh.exe'))
+    commands.push(join(homedir(), 'scoop', 'shims', 'gh.exe'))
+  } else {
+    commands.push('/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh', '/snap/bin/gh')
+  }
+  return [...new Set(commands)]
+}
+
+function runGhCommand(command, args, timeoutMs = 10000) {
+  return new Promise(resolvePromise => {
+    try {
+      execFile(command, args, {
+        timeout: timeoutMs,
+        windowsHide: true,
+        maxBuffer: 256 * 1024,
+        encoding: 'utf8',
+        env: { ...process.env, GH_PROMPT_DISABLED: '1' },
+      }, (error, stdout, stderr) => {
+        resolvePromise({
+          ok: error === null,
+          error,
+          stdout: typeof stdout === 'string' ? stdout : String(stdout ?? ''),
+          stderr: typeof stderr === 'string' ? stderr : String(stderr ?? ''),
+        })
+      })
+    } catch (error) {
+      resolvePromise({ ok: false, error, stdout: '', stderr: '' })
+    }
+  })
+}
+
+/**
+ * Resolve an existing GitHub login without prompting or storing a new token.
+ * An explicit environment token wins; otherwise ask the installed GitHub CLI.
+ * The CLI may be installed outside PATH (notably under Program Files on Windows).
+ */
+async function resolveGitHubApiAuth() {
+  const envToken = (process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim()
+  if (envToken !== '') return { token: envToken, source: 'env' }
+  for (const command of ghCandidateCommands()) {
+    if (command.includes(sep) && !existsSync(command)) continue
+    const result = await runGhCommand(command, ['auth', 'token'], 10000)
+    if (result.ok) {
+      const token = result.stdout.trim()
+      if (token !== '') return { token, source: 'gh', command }
+    }
+    if (result.error && result.error.code !== 'ENOENT') break
+  }
+  return null
+}
+
+/**
+ * Upload a set of assets through GitHub's Git Data API. The remote tree is
+ * compared by Git blob SHA, so unchanged files are never uploaded; text files
+ * can be inlined in the new tree, while binary files use regular blobs.
+ */
+async function syncAssetsViaApi(assets, { owner, repo, branch, token, sessionId }) {
+  const base = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`
+  const encodedBranch = branch.split('/').map(encodeURIComponent).join('/')
+  const refPath = `heads/${encodedBranch}`
+  const localAssets = []
+  let skipped = 0
+  for (const asset of assets) {
+    const collected = await collectAssetFiles(asset)
+    localAssets.push({ ...asset, ...collected })
+    skipped += collected.skipped
+  }
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const ref = await githubApi(token, 'GET', `${base}/git/ref/${refPath}`)
+    const headSha = ref.object.sha
+    const commit = await githubApi(token, 'GET', `${base}/git/commits/${headSha}`)
+    const treeSha = commit.tree.sha
+    const tree = await githubApi(token, 'GET', `${base}/git/trees/${treeSha}?recursive=1`)
+    if (tree.truncated) {
+      throw new GitHubApiError(0, 'Repository tree is too large for incremental API sync.', 'GET', `${base}/git/trees/${treeSha}`)
+    }
+    const plan = planApiChanges(localAssets, tree.tree ?? [])
+    if (plan.upserts.length === 0 && plan.deletions.length === 0) {
+      return {
+        kind: 'up_to_date',
+        commit: headSha,
+        transport: 'github-api',
+        changedFiles: 0,
+        skipped,
+        assets: plan.includedNames,
+      }
+    }
+
+    const entries = []
+    for (const change of plan.upserts) {
+      if (canInlineTreeText(change.content)) {
+        entries.push({
+          path: change.path,
+          mode: '100644',
+          type: 'blob',
+          content: change.content.toString('utf8'),
+        })
+      } else {
+        const blob = await githubApi(token, 'POST', `${base}/git/blobs`, {
+          content: change.content.toString('base64'),
+          encoding: 'base64',
+        })
+        entries.push({ path: change.path, mode: '100644', type: 'blob', sha: blob.sha })
+      }
+    }
+    for (const path of plan.deletions) {
+      entries.push({ path, mode: '100644', type: 'blob', sha: null })
+    }
+
+    const newTree = await githubApi(token, 'POST', `${base}/git/trees`, {
+      base_tree: treeSha,
+      tree: entries,
+    })
+    const names = plan.changedNames
+    const shownNames = names.slice(0, 8).join(', ')
+    const more = names.length > 8 ? `, +${names.length - 8} more` : ''
+    const message = [
+      'Sync assets from DSH session',
+      '',
+      `Session: ${sessionId}`,
+      `Assets: ${shownNames || '(file changes only)'}${more}`,
+      'Transport: github-api',
+    ].join('\n')
+    const newCommit = await githubApi(token, 'POST', `${base}/git/commits`, {
+      message,
+      tree: newTree.sha,
+      parents: [headSha],
+    })
+    try {
+      await githubApi(token, 'PATCH', `${base}/git/refs/${refPath}`, {
+        sha: newCommit.sha,
+        force: false,
+      })
+    } catch (error) {
+      if (error instanceof GitHubApiError && (error.status === 409 || error.status === 422) && attempt === 0) {
+        continue
+      }
+      throw error
+    }
+    return {
+      kind: 'pushed',
+      commit: newCommit.sha,
+      transport: 'github-api',
+      changedFiles: plan.upserts.length + plan.deletions.length,
+      skipped,
+      assets: names,
+    }
+  }
+  throw new Error('GitHub API upload could not update the branch after a concurrent change.')
+}
+
+async function uploadAssetsWithFallback(assets, { repoUrl, branch, repoDir, sessionId, warn = () => {} }) {
+  const repoInfo = repoWebInfo(repoUrl)
+  let apiError
+  if (repoInfo) {
+    let auth = null
+    try {
+      auth = await resolveGitHubApiAuth()
+    } catch (error) {
+      warn(`GitHub API auth lookup failed; using Git: ${errorMessage(error)}`)
+    }
+    if (auth) {
+      try {
+        return await syncAssetsViaApi(assets, {
+          owner: repoInfo.owner,
+          repo: repoInfo.repo,
+          branch,
+          token: auth.token,
+          sessionId,
+        })
+      } catch (error) {
+        apiError = error
+        warn(`GitHub API upload failed; falling back to Git: ${errorMessage(error)}`)
+      }
+    }
+  }
+  try {
+    return await syncAssetsToGit(assets, { repoUrl, branch, repoDir, sessionId })
+  } catch (error) {
+    if (apiError) {
+      throw new Error(sanitizeGitOutput(
+        `${errorMessage(error)} | GitHub API: ${errorMessage(apiError)}`,
+      ))
+    }
+    throw error
   }
 }
 
@@ -912,6 +1351,7 @@ export function apply(ctx) {
       lastAssets: entry.lastAssets,
       changedFiles: entry.changedFiles,
       skipped: entry.skipped,
+      lastTransport: entry.lastTransport,
     }
   }
 
@@ -1028,13 +1468,17 @@ export function apply(ctx) {
     }
 
     try {
-      const result = await syncAssetsToGit([...pending.values()], {
+      const result = await uploadAssetsWithFallback([...pending.values()], {
         repoUrl: state.config.repoUrl,
         branch: state.config.branch,
         repoDir,
         sessionId,
+        warn,
       })
       const web = repoWebInfo(state.config.repoUrl)
+      entry.lastTransport = result.transport === 'github-api' || result.transport === 'git'
+        ? result.transport
+        : ''
       if (result.kind === 'pushed') {
         entry.lastStatus = 'success'
         entry.lastCommit = result.commit
@@ -1155,13 +1599,18 @@ export function apply(ctx) {
     `Asset sync is ${snapshot.enabled ? 'ON' : 'OFF'} for this session.`,
     `Status: ${snapshot.status}.`,
     `Repository: ${snapshot.repo.label} (branch ${snapshot.repo.branch}).`,
+    snapshot.lastTransport === 'github-api'
+      ? 'Last upload path: GitHub API (incremental).'
+      : snapshot.lastTransport === 'git'
+        ? 'Last upload path: Git staging-clone fallback.'
+        : '',
     snapshot.lastCommit ? `Last commit: ${snapshot.lastCommit}.` : '',
     snapshot.lastError ? `Last error: ${snapshot.lastError}` : '',
   ].filter(Boolean).join(' ')
 
   ctx.tools.register({
     name: TOOL_NAME,
-    description: 'Inspect or control automatic GitHub asset sync for this session. Skills directly under DSH skill roots and local DSH plugin bundles created or changed in the session are uploaded after each completed turn when the same per-session switch shown below the composer is on. Use set_enabled to flip that switch; sync_now runs a scan and upload now; configure changes the target GitHub repository URL or branch. No credentials are accepted by this tool; pushes use the machine\'s Git credential helper.',
+    description: 'Inspect or control automatic GitHub asset sync for this session. Skills directly under DSH skill roots and local DSH plugin bundles created or changed in the session are uploaded after each completed turn when the same per-session switch shown below the composer is on. Use set_enabled to flip that switch; sync_now runs a scan and upload now; configure changes the target GitHub repository URL or branch. Uploads use the GitHub API incrementally through an existing GH_TOKEN / GITHUB_TOKEN or GitHub CLI login; if that is unavailable, they fall back to Git and the machine\'s credential helper. No credentials are accepted by this tool.',
     parameters: {
       type: 'object',
       properties: {
@@ -1209,10 +1658,15 @@ export function apply(ctx) {
         }
         if (args.action === 'sync_now') {
           const snapshot = await syncNow(sessionId)
+          const via = snapshot.lastTransport === 'github-api'
+            ? ' via GitHub API (incremental)'
+            : snapshot.lastTransport === 'git'
+              ? ' via Git fallback'
+              : ''
           const outcome = snapshot.status === 'success'
-            ? `Uploaded ${snapshot.lastAssets.length} asset(s), ${snapshot.changedFiles} changed file(s). Commit ${snapshot.lastCommit}.`
+            ? `Uploaded ${snapshot.lastAssets.length} asset(s), ${snapshot.changedFiles} changed file(s)${via}. Commit ${snapshot.lastCommit}.`
             : snapshot.status === 'up_to_date'
-              ? 'The repository already matches the session assets.'
+              ? `The repository already matches the session assets${via}.`
               : `Sync finished with status ${snapshot.status}. ${snapshot.lastError || ''}`.trim()
           return { ok: snapshot.status !== 'error', message: outcome, session: snapshot }
         }
@@ -1362,19 +1816,28 @@ export function apply(ctx) {
 }
 
 export const __internals = {
+  GitHubApiError,
+  canInlineTreeText,
   classifyTouchedPath,
+  collectAssetFiles,
   copyAssetToRepo,
   defaultEnv,
   discoverAssets,
   fileToolPathsFromCall,
   fileToolPathsFromHistory,
+  gitBlobSha,
+  githubApi,
+  planApiChanges,
   isPluginManifest,
   isValidBranchName,
   isValidGitHubRepoUrl,
   knownAssetsFor,
   prepareStagingRepo,
   repoWebInfo,
+  resolveGitHubApiAuth,
   sanitizeGitOutput,
   skillRootsFor,
   syncAssetsToGit,
+  syncAssetsViaApi,
+  uploadAssetsWithFallback,
 }

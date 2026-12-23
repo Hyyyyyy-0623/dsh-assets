@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -13,9 +13,12 @@ const {
   copyAssetToRepo,
   discoverAssets,
   fileToolPathsFromCall,
+  gitBlobSha,
   isValidBranchName,
   isValidGitHubRepoUrl,
+  resolveGitHubApiAuth,
   repoWebInfo,
+  syncAssetsViaApi,
   syncAssetsToGit,
 } = __internals
 
@@ -224,6 +227,167 @@ test('pushes a commit, reports up-to-date, then pushes an optimized asset change
     assert.match(body, /Optimized skill/)
   } finally {
     rmSync(base, { recursive: true, force: true })
+  }
+})
+
+function makeFakeGitHub(initialTree, { failPatchOnce = false } = {}) {
+  const trees = new Map([['t0', new Map(initialTree.map(entry => [entry.path, entry]))]])
+  const commits = new Map([['c0', { tree: { sha: 't0' }, parents: [], message: 'Initial commit' }]])
+  let ref = 'c0'
+  let treeCounter = 0
+  let commitCounter = 0
+  let remainingPatchFailures = failPatchOnce ? 1 : 0
+  const calls = []
+  const respond = (status, data) => new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+  const fakeFetch = async (input, init = {}) => {
+    const url = new URL(String(input))
+    const method = init.method ?? 'GET'
+    const path = url.pathname
+    calls.push(`${method} ${path}`)
+    let match
+    if (method === 'GET' && (match = /^\/repos\/o\/r\/git\/ref\/heads\/(.+)$/.exec(path))) {
+      return respond(200, { ref: `refs/heads/${match[1]}`, object: { sha: ref, type: 'commit' } })
+    }
+    if (method === 'GET' && (match = /^\/repos\/o\/r\/git\/commits\/([^/]+)$/.exec(path))) {
+      const commit = commits.get(match[1])
+      return commit ? respond(200, { sha: match[1], tree: commit.tree, parents: commit.parents.map(sha => ({ sha })) }) : respond(404, { message: 'No commit' })
+    }
+    if (method === 'GET' && (match = /^\/repos\/o\/r\/git\/trees\/([^/]+)$/.exec(path))) {
+      const tree = trees.get(match[1])
+      return tree ? respond(200, { sha: match[1], tree: [...tree.values()], truncated: false }) : respond(404, { message: 'No tree' })
+    }
+    if (method === 'POST' && path === '/repos/o/r/git/blobs') {
+      const body = JSON.parse(init.body)
+      const content = Buffer.from(body.content, body.encoding === 'base64' ? 'base64' : 'utf8')
+      return respond(201, { sha: gitBlobSha(content) })
+    }
+    if (method === 'POST' && path === '/repos/o/r/git/trees') {
+      const body = JSON.parse(init.body)
+      const merged = new Map(trees.get(body.base_tree) ?? [])
+      for (const entry of body.tree) {
+        if (entry.sha === null) {
+          merged.delete(entry.path)
+          continue
+        }
+        const sha = entry.content !== undefined
+          ? gitBlobSha(Buffer.from(entry.content, 'utf8'))
+          : entry.sha
+        merged.set(entry.path, { path: entry.path, mode: entry.mode, type: entry.type, sha })
+      }
+      const id = `t${++treeCounter}`
+      trees.set(id, merged)
+      return respond(201, { sha: id, tree: [...merged.values()] })
+    }
+    if (method === 'POST' && path === '/repos/o/r/git/commits') {
+      const body = JSON.parse(init.body)
+      const id = `c${++commitCounter}`
+      commits.set(id, { tree: { sha: body.tree }, parents: body.parents, message: body.message })
+      return respond(201, { sha: id })
+    }
+    if (method === 'PATCH' && path.startsWith('/repos/o/r/git/refs/heads/')) {
+      if (remainingPatchFailures > 0) {
+        remainingPatchFailures--
+        return respond(422, { message: 'Update is not a fast forward' })
+      }
+      const body = JSON.parse(init.body)
+      const commit = commits.get(body.sha)
+      if (!commit || !commit.parents.includes(ref)) {
+        return respond(422, { message: 'Update is not a fast forward' })
+      }
+      ref = body.sha
+      return respond(200, { ref: 'refs/heads/main', object: { sha: ref, type: 'commit' } })
+    }
+    return respond(404, { message: `Unhandled fake request: ${method} ${path}` })
+  }
+  return {
+    calls,
+    commits,
+    fakeFetch,
+    getRef: () => ref,
+    tree: () => trees.get(commits.get(ref).tree.sha),
+  }
+}
+
+test('GitHub API upload sends only changed files, handles deletions, and retries a ref conflict', async () => {
+  const workspace = setupWorkspace()
+  const realFetch = globalThis.fetch
+  try {
+    const source = join(workspace.base, 'api-source')
+    write(join(source, 'SKILL.md'), 'same content\n')
+    write(join(source, 'changed.txt'), 'new content\n')
+    write(join(source, 'new.txt'), 'brand new\n')
+    write(join(source, '.env'), 'SECRET=not-uploaded\n')
+    write(join(source, 'node_modules', 'ignored.js'), 'ignored\n')
+    writeFileSync(join(source, 'logo.bin'), Buffer.from([0, 255, 1, 2, 3, 4]))
+    const asset = {
+      kind: 'skill',
+      name: 'api-skill',
+      source,
+      flat: false,
+      remotePath: 'skills/api-skill',
+    }
+    const initialTree = [
+      { path: 'README.md', mode: '100644', type: 'blob', sha: gitBlobSha(Buffer.from('root\n')) },
+      { path: 'skills/api-skill/SKILL.md', mode: '100644', type: 'blob', sha: gitBlobSha(Buffer.from('same content\n')) },
+      { path: 'skills/api-skill/changed.txt', mode: '100644', type: 'blob', sha: gitBlobSha(Buffer.from('old content\n')) },
+      { path: 'skills/api-skill/old.txt', mode: '100644', type: 'blob', sha: gitBlobSha(Buffer.from('obsolete\n')) },
+      { path: 'skills/other/keep.txt', mode: '100644', type: 'blob', sha: gitBlobSha(Buffer.from('other asset\n')) },
+    ]
+    const github = makeFakeGitHub(initialTree, { failPatchOnce: true })
+    globalThis.fetch = github.fakeFetch
+    const options = { owner: 'o', repo: 'r', branch: 'main', token: 'test-token', sessionId: 'session-api' }
+
+    const result = await syncAssetsViaApi([asset], options)
+    assert.equal(result.kind, 'pushed')
+    assert.equal(result.transport, 'github-api')
+    assert.equal(result.changedFiles, 4)
+    assert.equal(result.skipped, 1)
+    assert.deepEqual(result.assets, ['api-skill'])
+    assert.equal(github.calls.filter(call => call.startsWith('PATCH')).length, 2)
+    // The injected non-fast-forward retry rebuilds the tree, so the one binary blob is created once per attempt.
+    assert.equal(github.calls.filter(call => call.endsWith('/git/blobs')).length, 2)
+    const files = github.tree()
+    assert.equal(files.get('skills/api-skill/SKILL.md').sha, gitBlobSha(Buffer.from('same content\n')))
+    assert.equal(files.get('skills/api-skill/changed.txt').sha, gitBlobSha(Buffer.from('new content\n')))
+    assert.equal(files.get('skills/api-skill/new.txt').sha, gitBlobSha(Buffer.from('brand new\n')))
+    assert.equal(files.get('skills/api-skill/logo.bin').sha, gitBlobSha(Buffer.from([0, 255, 1, 2, 3, 4])))
+    assert.ok(!files.has('skills/api-skill/old.txt'))
+    assert.ok(!files.has('skills/api-skill/.env'))
+    assert.ok(![...files.keys()].some(path => path.includes('node_modules')))
+    assert.ok(files.has('skills/other/keep.txt'))
+    const commit = github.commits.get(github.getRef())
+    assert.match(commit.message, /Session: session-api/)
+    assert.match(commit.message, /Transport: github-api/)
+
+    const beforeNoop = github.calls.length
+    const again = await syncAssetsViaApi([asset], options)
+    assert.equal(again.kind, 'up_to_date')
+    assert.equal(again.commit, result.commit)
+    assert.equal(again.changedFiles, 0)
+    assert.deepEqual(again.assets, ['api-skill'])
+    const noopCalls = github.calls.slice(beforeNoop)
+    assert.equal(noopCalls.filter(call => call.startsWith('POST ') || call.startsWith('PATCH ')).length, 0)
+  } finally {
+    globalThis.fetch = realFetch
+    rmSync(workspace.base, { recursive: true, force: true })
+  }
+})
+
+test('GitHub API auth prefers an explicit environment token over running the CLI', async () => {
+  const previousGh = process.env.GH_TOKEN
+  const previousGithub = process.env.GITHUB_TOKEN
+  process.env.GH_TOKEN = 'explicit-test-token'
+  process.env.GITHUB_TOKEN = 'second-test-token'
+  try {
+    assert.deepEqual(await resolveGitHubApiAuth(), { token: 'explicit-test-token', source: 'env' })
+  } finally {
+    if (previousGh === undefined) delete process.env.GH_TOKEN
+    else process.env.GH_TOKEN = previousGh
+    if (previousGithub === undefined) delete process.env.GITHUB_TOKEN
+    else process.env.GITHUB_TOKEN = previousGithub
   }
 })
 
