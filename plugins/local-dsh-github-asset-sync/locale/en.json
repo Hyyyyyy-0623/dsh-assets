@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "GitHub asset sync",
+    "description": "Adds a per-session switch below the composer that uploads skills and local DSH plugins created or updated in the current session to a GitHub repository. It starts off; turning it on checks this session first, then syncs after each completed turn using this computer's Git credentials. Open Details for the destination, errors, and skipped counts; turning it off stops later uploads but can let an upload already in progress finish and does not remove pushed files. The default destination is Hyyyyyy-0623/dsh-assets; see the plugin guide for limits and configuration."
+  }
+}

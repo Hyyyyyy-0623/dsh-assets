@@ -1,0 +1,3 @@
+- insert:
+    - id: github-asset-sync
+      name: '@local/dsh-github-asset-sync'
