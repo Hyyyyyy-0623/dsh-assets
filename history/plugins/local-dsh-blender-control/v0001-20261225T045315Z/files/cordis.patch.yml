@@ -1,0 +1,9 @@
+- insert:
+    - id: blender-control
+      name: '@local/dsh-blender-control'
+      config:
+        executable: 'C:\Users\minor\AppData\Local\Programs\Blender Foundation\Blender 5.2\blender.exe'
+        defaultTimeoutSeconds: 180
+        defaultRenderTimeoutSeconds: 600
+        maxTimeoutSeconds: 1800
+        maxOutputBytes: 131072

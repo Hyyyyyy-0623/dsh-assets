@@ -1,0 +1,28 @@
+{
+  "name": "@local/dsh-blender-control",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Adds DSH tools to run Blender bpy scripts, render stills, and open .blend files in Blender.",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "python/*.py",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.4"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

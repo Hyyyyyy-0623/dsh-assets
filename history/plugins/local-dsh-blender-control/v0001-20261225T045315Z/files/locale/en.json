@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Blender control",
+    "description": "Lets DSH run Blender Python scripts, save and render scenes, and open .blend files in the Blender desktop app."
+  }
+}

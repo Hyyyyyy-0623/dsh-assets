@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "asset": {
+    "kind": "plugin",
+    "name": "@local/dsh-blender-control",
+    "path": "plugins/local-dsh-blender-control"
+  },
+  "historyRoot": "history/plugins/local-dsh-blender-control",
+  "metadataPath": "plugins/local-dsh-blender-control/UPDATE.md",
+  "latestVersion": "v0001-20261225T045315Z",
+  "versions": [
+    {
+      "id": "v0001-20261225T045315Z",
+      "sequence": 1,
+      "createdAt": "2026-12-25T04:53:15.449Z",
+      "sessionId": "session-390c78a9-9230-4f09-be74-9b83ef789aa0",
+      "transport": "github-api",
+      "fileCount": 10,
+      "added": [
+        "README.md",
+        "cordis.patch.yml",
+        "icon.svg",
+        "index.js",
+        "locale/en.json",
+        "locale/zh.json",
+        "package.json",
+        "python/bootstrap.py",
+        "python/render.py",
+        "tests/tool-smoke.mjs"
+      ],
+      "modified": [],
+      "deleted": [],
+      "snapshot": "history/plugins/local-dsh-blender-control/v0001-20261225T045315Z"
+    }
+  ]
+}

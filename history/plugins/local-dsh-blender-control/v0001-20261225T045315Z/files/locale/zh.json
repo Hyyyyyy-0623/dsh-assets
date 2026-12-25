@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Blender 场景控制",
+    "description": "让 DSH 运行 Blender Python 脚本、保存并渲染场景，以及在 Blender 图形界面中打开工程文件。"
+  }
+}
